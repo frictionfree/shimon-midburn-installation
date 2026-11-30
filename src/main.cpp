@@ -3,6 +3,7 @@
 #include "hw.h"
 #include "sys.h"
 #include "mode_party.h"
+#include "mode_diagnostic.h"
 
 // Shimon Party - Top-level orchestrator (party-only build, Variant P board)
 //
@@ -12,30 +13,33 @@
 //
 // Mode Selection (blocking, shared sys_mode_select()):
 //   BLUE   → Party Mode
-//   RED    → Diagnostic Mode   (not available yet — P4)
+//   RED    → Diagnostic Mode   (buttons + live MIDI/I2S monitor)
 //   GREEN  → reserved          (open item OI-2)
 //   YELLOW → Stress Test Mode  (not available yet — P4)
 //
 // Boot checks, mode menu, passive mode and uptime logging live in the shared sys.cpp.
 
 // ---- Mode ----
-enum TopMode : uint8_t { PARTY_MODE = 0 };
+enum TopMode : uint8_t { PARTY_MODE = 0, DIAG_MODE = 1 };
 static TopMode activeMode = PARTY_MODE;
 
 static const char* const MODE_NAMES[4] = {   // indexed by Color: BLUE, RED, GREEN, YELLOW
   "Party Mode", "Diagnostic Mode", "Green", "Stress Test Mode"
 };
 static const char* const MODE_HINTS[4] = {
-  "", "(not available yet)", "(reserved)", "(not available yet)"
+  "", "(buttons + MIDI/I2S monitor)", "(reserved)", "(not available yet)"
 };
-static const bool MODE_AVAILABLE[4] = { true, false, false, false };
+static const bool MODE_AVAILABLE[4] = { true, true, false, false };
 
 static const char* modeName() {
-  return "party";
+  return (activeMode == DIAG_MODE) ? "diag" : "party";
 }
 
 static void stopActiveMode() {
-  party_stop();
+  switch (activeMode) {
+    case DIAG_MODE: diag_stop();  break;
+    default:        party_stop(); break;
+  }
 }
 
 // =============================================================================
@@ -53,15 +57,18 @@ void setup() {
   // Yellow held at boot → mode selection (user holds Yellow through the restart)
   // Otherwise → stuck button check → auto-start Party Mode
   if (sys_boot_yellow_held()) {
-    sys_mode_select(MODE_NAMES, MODE_HINTS, MODE_AVAILABLE);  // only Blue (Party) returns
-    activeMode = PARTY_MODE;
+    Color sel = sys_mode_select(MODE_NAMES, MODE_HINTS, MODE_AVAILABLE);  // only available modes return
+    activeMode = (sel == RED) ? DIAG_MODE : PARTY_MODE;
   } else {
     if (sys_boot_stuck_button()) return;  // passive mode entered
     activeMode = PARTY_MODE;
     Serial.println("[BOOT] Auto-start: Party Mode.");
   }
 
-  party_init();
+  switch (activeMode) {
+    case DIAG_MODE: diag_init();  break;
+    default:        party_init(); break;
+  }
 
   // Ghost storm monitor: sys_ghost_monitor_tick() is available but not called (trigger disabled)
   sys_ghost_monitor_reset();
@@ -89,5 +96,8 @@ void loop() {
 
   sys_uptime_tick(modeName());
 
-  party_tick();
+  switch (activeMode) {
+    case DIAG_MODE: diag_tick();  break;
+    default:        party_tick(); break;
+  }
 }

@@ -60,7 +60,7 @@ Serial: `=== Shimon Party v<SHIMON_VERSION> ===`, `[BOOT] Reset reason=N ...`, `
 | Button | Mode |
 |--------|------|
 | Blue | Party Mode |
-| Red | Diagnostic Mode |
+| Red | Diagnostic Mode (§4) |
 | Green | *Reserved* — no action until OI-2 is decided (logs `[MODE] Green: not available yet`, menu stays open) |
 | Yellow | Stress Test Mode |
 
@@ -105,14 +105,16 @@ Missing MIDI or audio is **not** a Passive Mode trigger — Party Mode handles i
 
 ---
 
-## 4. Diagnostic Mode
+## 4. Diagnostic Mode (Implemented — Dec 2026)
 
 **Purpose:** Field check of the whole Variant P board without a laptop where possible; serial gives the detail.
 
-**Entry:** Blue LED blinks 2×; serial `=== DIAGNOSTIC MODE ===` with usage. MIDI UART1 (GPIO34, 31250) and I2S (slave, 48 kHz, 24-bit right-justified) are started.
+**Enter:** Hold Yellow at power-on → Mode Selection → press **Red**.
+
+**Entry:** Blue LED blinks 2×; serial `=== DIAGNOSTIC MODE ===` with usage. MIDI UART1 (GPIO34, 31250) and I2S are started with **the same configuration and decode as Party Mode** (slave RX, stereo 32-bit words, `>> 8` 24-bit right-justified decode, L+R averaged), so a pass here means Party Mode sees the same signal. An I2S driver install failure is logged and the button/MIDI test continues. Debounce uses the fast (20 ms) ghost hold.
 
 **Buttons / LEDs (same as game-only diagnostic, without audio):**
-- Press → that wing on at duty 200, `[DIAG] PRESS: <color>`; release → off, `[DIAG] RELEASE: <color>`
+- Press → that wing on at duty 200 (all signal indicators off while any button is held), `[DIAG] PRESS: <color>`; release → `[DIAG] RELEASE: <color>`
 - Ghost monitoring: `[DIAG] GHOST: <color> dur=<N>ms`
 - Yellow 3 s exits (shared)
 
@@ -120,20 +122,27 @@ Missing MIDI or audio is **not** a Passive Mode trigger — Party Mode handles i
 
 | Wing | Meaning |
 |------|---------|
-| GREEN | Flash on every MIDI beat (24 ticks) while clock is present |
-| BLUE | Level meter: duty follows I2S RMS (jumps to `PWM_MIN_EFFECTIVE_DUTY` when audio is present, per the MOSFET rule) |
-| RED | Slow blink when neither clock nor audio is present |
+| GREEN | 80 ms flash on every MIDI beat (every 24 clock ticks) while clock is present |
+| BLUE | Level meter: 50 ms RMS; off below 0.004, otherwise `PWM_MIN_EFFECTIVE_DUTY` (70) → 255 at RMS 0.25 (MOSFET rule) |
+| RED | 1 s on / 1 s off when neither clock nor audio was seen in the last 1.5 s |
 
 Combined duty stays under `HW_GLOBAL_DUTY_CAP` (writes go through `hw_led_all_set()`).
 
 **Serial status (every 1 s):**
 ```
-[DIAG] MIDI: bpm=124.0 ticks/s=49.6 start=1 stop=0 | I2S: rms=0.142 peak=0.71 frames/s=48000
-[DIAG] MIDI: none | I2S: silent
+[DIAG] MIDI: bpm=124.0 ticks/s=49.6 start=1 stop=0 cont=0 | I2S: audio rms=0.1420 peak=0.710 frames/s=48000
+[DIAG] MIDI: none | I2S: silent rms=0.0001 peak=0.001 frames/s=48000
+[DIAG] MIDI: no clock (3 other bytes) | I2S: no frames (no clock from converter?)
 ```
-MIDI START / STOP / CONTINUE messages are logged as they arrive.
+- `bpm` from the interval between beats (24 ticks); `ticks/s` ≈ BPM × 0.4
+- `start/stop/cont` are counts since entry; `[DIAG] MIDI START` / `STOP` / `CONTINUE` also logged as they arrive (START resets the beat counter)
+- `no clock (N other bytes)`: bytes arrive but no `0xF8` — e.g. Active Sensing only, clock output disabled on the source
+- `frames/s` should be ~48000 with a working converter; `no frames` means no BCLK/LRCK from the converter
+- One-time `[DIAG] MIDI clock detected.` / `[DIAG] Audio detected.` lines on first signal
 
-**Code basis:** game-only `mode_diagnostic.cpp` (buttons/ghosts) + MIDI/I2S measurement from `3d79383` Phase C+D. Phases and pass/fail scoring are dropped.
+**Code basis:** game-only `mode_diagnostic.cpp` (buttons/ghosts) + MIDI handling from `3d79383` Phase C+D, with I2S taken from Party Mode's `i2sInit()`/`processAudio()` (the old Phase C+D used master mode and a 32-bit decode, which does not match the baseline). Phases and pass/fail scoring are dropped.
+
+**Bring-up checklist:** `PARTY_ONLY_TEST_PLAN.md`.
 
 ---
 
@@ -205,7 +214,7 @@ src/mode_stress.cpp/.h           new (§5)
 | P1 | `game-only` | Shared layer refactor (`GAME_ONLY_REQUIREMENTS.md §6.10`), hardware-tested on the game board; create `hw/common`; merge `game-only` into `party-only` | Done (`b2b50b1`, Dec 2026) — game-board hardware test pending |
 | P2 | `party-only` | Remove game code/docs/`mp3/`; port party files from `3d79383` unchanged; `platformio.ini` envs (§6); `main.cpp` (auto-boot to Party, mode menu §2.3 with Red/Yellow not available yet, Yellow exit, Passive Mode); `CLAUDE.md` + `README.md` rewritten for the party build; builds | Done (Dec 2026) — flash 24.1%, RAM 7.4%; `pattern_test` builds |
 | P3 | `party-only` | Party Mode waiting-state change (§2.4): wait indefinitely for MIDI (no 60 s restart), `[PARTY] Waiting for MIDI clock` log every 60 s; same after MUSIC_STOP | Pending (after Diagnostic) |
-| P4 | `party-only` | Diagnostic (§4) — **done before P3** for board bring-up; Stress Test (§5) | Pending |
+| P4 | `party-only` | Diagnostic (§4) — **done before P3** for board bring-up; Stress Test (§5) | Diagnostic done (Dec 2026, flash 24.4%, RAM 8.1%); Stress Test pending |
 | P5 | Variant P board | Bring-up: buttons/LEDs, MIDI from Scarlett and DJM, I2S from both, full party session, stress run | Pending |
 | P6 | `party-only` | Split `mode_party.cpp` → `party_midi.cpp` / `party_audio.cpp` / `party_context.cpp`; move tunables into `shimon.h`. No behavior change | Pending |
 | P7 | `party-only` | Docs: trim `SYSTEM_REQUIREMENTS.md` to party-relevant content (`CLAUDE.md` rewrite moved into P2) | Pending |

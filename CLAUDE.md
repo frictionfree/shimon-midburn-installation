@@ -69,7 +69,7 @@ The sibling build `game-only` (Simon Says game, DFPlayer audio) lives on its own
 | Button (Mode Selection) | Mode | Status |
 |---|---|---|
 | Blue | **Party Mode** (default, auto-boot) | Ported from `3d79383` |
-| Red | Diagnostic Mode | Not available yet (P4) |
+| Red | Diagnostic Mode | Buttons + live MIDI/I2S monitor (`PARTY_ONLY_REQUIREMENTS.md §4`) |
 | Green | Reserved | Open item OI-2 (party Stats Mode) |
 | Yellow | Stress Test Mode | Not available yet (P4) |
 
@@ -140,8 +140,9 @@ Plan and status: `PARTY_ONLY_REQUIREMENTS.md §8`.
 
 - **P1 — Shared hardware layer** (`b2b50b1`, merged from `game-only`/`hw/common`): `board.h` (pins + limits + system constants), `sys.cpp` (boot, mode menu, passive mode, uptime), `hw.*`. `sys_mode_select()` gained an optional per-button `available[]` (`a4547dd`, via `hw/common`).
 - **P2 — Party firmware builds**: game code, stats, game diagnostic/stress, `mp3/`, `poc/` and game docs removed. Party Mode, pattern engine and pattern tester ported from `3d79383` (last unified commit — newer than `feat/party-mode-poc`); only change: removed the unused DFPlayer include and `USE_WOKWI` block. New `main.cpp` (auto-boot Party, menu with Red/Yellow not yet available, Green reserved). `platformio.ini`: no DFPlayer dependency, `pattern_test` env back (COM3). Build: flash 24.1%, RAM 7.4%.
+- **Diagnostic Mode** (P4, done before P3 for board bring-up): buttons/ghost log + MIDI clock (BPM, ticks/s, START/STOP) + I2S (rms, peak, frames/s) status every 1 s; GREEN = beat flash, BLUE = level meter, RED blink = no signal. I2S config/decode identical to Party Mode. Bring-up checklist: `PARTY_ONLY_TEST_PLAN.md`.
 
-**Pending:** Diagnostic Mode (from P4, done before P3 for board bring-up), then P3 (indefinite MIDI wait), Stress Test, P5 board bring-up, P6 `mode_party.cpp` split, P7 doc trim. Open items OI-1 … OI-6 in `PARTY_ONLY_REQUIREMENTS.md §7`.
+**Pending:** P3 (indefinite MIDI wait), Stress Test, P5 board bring-up, P6 `mode_party.cpp` split, P7 doc trim. Open items OI-1 … OI-6 in `PARTY_ONLY_REQUIREMENTS.md §7`.
 
 ### History
 The unified build (Game + Party + Diagnostic) is on `main` / `feat/party-mode-poc` / commit `3d79383`. Party Mode's development history (tempo guard, kMean 2D detection, pattern catalog, auto-recovery) is in `PARTY_MODE_REQUIREMENTS.md` and the git log.
@@ -152,8 +153,10 @@ The unified build (Game + Party + Diagnostic) is on `main` / `feat/party-mode-po
 - `include/hw.h` + `src/hw.cpp`: **Shared** HAL — Color enum, LED PWM + global cap, button debounce
 - `include/sys.h` + `src/sys.cpp`: **Shared** system services — boot checks, mode menu, passive mode, uptime, ghost monitor
 - `include/shimon.h`: Party-build settings (`SHIMON_VERSION`); includes `board.h`
-- `src/main.cpp`: Mode list + dispatch (BLUE=Party)
+- `src/main.cpp`: Mode list + dispatch (BLUE=Party, RED=Diagnostic)
+- `src/mode_diagnostic.cpp` + `src/mode_diagnostic.h`: Diagnostic Mode — buttons, live MIDI clock + I2S monitor
 - `src/mode_party.cpp` + `src/mode_party.h`: Party Mode — MIDI clock, I2S analysis, context state machine, failure handling, Red button
 - `include/party_patterns.h` + `src/party_patterns.cpp`: Visual pattern engine (12 patterns)
 - `src/main_pattern_test.cpp`: Pattern tester (`pattern_test` env only, `#ifdef PATTERN_TEST`)
 - `platformio.ini`: `hardware` (COM3), `hardware-com6`, `pattern_test`
+- `PARTY_ONLY_TEST_PLAN.md`: Party-board bring-up / hardware test checklists
