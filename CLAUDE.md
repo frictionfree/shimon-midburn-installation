@@ -473,7 +473,7 @@ Full details in `GAME_ONLY_REQUIREMENTS.md` (authoritative for this branch).
 
 - **Shared hardware layer** (Dec 2026): `include/board.h` (pins, hw limits, debounce, system-health constants) split out of `shimon.h`; `include/sys.h` + `src/sys.cpp` (boot checks, mode menu, passive mode, uptime, ghost monitor) extracted from `main.cpp`; `hw.h` now includes `board.h`. No behavior change. See `GAME_ONLY_REQUIREMENTS.md §6.10`.
 
-**Pending:** hardware test of the shared-layer refactor on the game board.
+**Pending:** hardware test of the shared-layer refactor on the game board — checklist in `GAME_ONLY_TEST_PLAN.md` (P1).
 
 ### Updates (November 2025)
 **Branch**: `feat/logic-change`
@@ -603,4 +603,5 @@ Or add to system PATH: `C:\Users\galtr\.platformio\penv\Scripts`
 - `src/mode_game.h`: Game mode interface header
 - `platformio.ini`: Build environments (hardware = COM3, hardware-com6 = COM6)
 - `CLAUDE.md`: This documentation file
+- `GAME_ONLY_TEST_PLAN.md`: Hardware test checklists for build-verified changes awaiting a game-board run
 - Standard PlatformIO directories (`lib/`, `test/`) currently unused

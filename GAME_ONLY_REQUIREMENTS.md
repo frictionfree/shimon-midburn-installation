@@ -497,7 +497,7 @@ Game constants in `include/shimon.h`; pins, debounce and system-health constants
 
 ### Pending
 
-- ⏳ Hardware test of the shared-layer refactor on the game board (§6.10 acceptance list) — code done, build verified
+- ⏳ Hardware test of the shared-layer refactor on the game board — checklist in `GAME_ONLY_TEST_PLAN.md` (P1); code done, build verified
 
 
 ---
