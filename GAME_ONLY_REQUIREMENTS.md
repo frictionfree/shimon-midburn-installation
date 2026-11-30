@@ -417,7 +417,7 @@ Firmware and audio must be deployed together (SD card must carry the new `0013`/
 - `main.cpp` — `STATS_MODE`, Green in the mode menu, dispatch.
 - Firmware size: flash 24% → 62% (Wi-Fi stack), static RAM 7% → 14%. Wi-Fi heap is used only in Stats Mode.
 
-### 6.10 Shared Hardware Layer Refactor (Pending — Dec 2026)
+### 6.10 Shared Hardware Layer Refactor (Done — Dec 2026, hardware test pending)
 
 **Goal:** Prepare for the `party-only` sibling build by separating the files both builds share (`SYSTEM_REQUIREMENTS.md §14`). **Pure refactor — no behavior change** on the game board.
 
@@ -427,13 +427,15 @@ Firmware and audio must be deployed together (SD card must carry the new `0013`/
 3. **`main.cpp`** keeps: mode list + labels, init/tick/stop dispatch, DFPlayer health checks (`game_dfpOk()`, `game_audioFailCount()`) → `sys_enter_passive()`.
 4. Serial text "restarting to game mode" → "restarting to default mode"; all other log lines unchanged.
 
-**Acceptance:** `pio run -e hardware` builds; on the game board: auto-boot to game, full game round, Yellow 3 s → Mode Selection, each menu mode enters and exits, stuck-button at boot → Passive Mode. Then create `hw/common` and `party-only` from this commit.
+**Result:** builds; flash 813,693 → 813,801 bytes (62.1%), RAM 46,248 → 46,256 bytes (14.1%). Mode-menu lines are now printed by `sys_mode_select()` from per-build names + hints (same content).
+
+**Acceptance:** `pio run -e hardware` builds ✅; on the game board: auto-boot to game, full game round, Yellow 3 s → Mode Selection, each menu mode enters and exits, stuck-button at boot → Passive Mode. Then create `hw/common` and `party-only` from this commit.
 
 ---
 
 ## 7. Configuration Constants
 
-All constants in `include/shimon.h`.
+Game constants in `include/shimon.h`; pins, debounce and system-health constants (`YELLOW_EXIT_HOLD_MS`, `HW_BTN_GHOST_MS_*`, `PASSIVE_*`, `STUCK_BUTTON_MS`) in the shared `include/board.h` (§6.10).
 
 ### Game-Only Build Specific
 
@@ -495,7 +497,7 @@ All constants in `include/shimon.h`.
 
 ### Pending
 
-- ⏳ Shared hardware layer refactor — `board.h` split + `sys.cpp` extraction, no behavior change (§6.10)
+- ⏳ Hardware test of the shared-layer refactor on the game board (§6.10 acceptance list) — code done, build verified
 
 
 ---

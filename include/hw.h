@@ -1,6 +1,6 @@
 #pragma once
 #include <Arduino.h>
-#include "shimon.h"
+#include "board.h"
 
 // Shared Hardware Abstraction Layer
 // Single source of truth for LED PWM and button debounce across all modes.

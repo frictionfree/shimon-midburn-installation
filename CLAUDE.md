@@ -22,7 +22,7 @@ This is a PlatformIO ESP32 project implementing a Simon Says memory game called 
 - **Platform**: ESP32 DevKitC-V4 (espressif32); since Oct 2026 a USB-C ESP32-WROOM-32E board (CH340K)
 - **USB-C board power**: USB does NOT power the 5 V rail (diode on the 5 V pin) — DFPlayer needs system 5 V. Keep system power on while using USB (no back-feed with this board); power the system before plugging USB, or press EN. See `hardware-baseline.md §2.1`.
 - **Framework**: Arduino
-- **Pin Configuration** (`include/shimon.h` is the single source of truth for all pin/hw constants):
+- **Pin Configuration** (`include/board.h` is the single source of truth for all pin/hw constants — shared with `party-only`):
   - **LED Strips (MOSFET gates)**: BLUE=23, RED=19, GREEN=18, YELLOW=5
   - **Button Inputs**: BLUE=26, RED=13, GREEN=14, YELLOW=27 (INPUT_PULLUP; BLUE: GPIO21→32 Feb 2026, GPIO32→26 Mar 2026)
   - **Button LEDs**: ~~BLUE=25, RED=26, GREEN=32, YELLOW=33~~ **HARDWARE-CONTROLLED** (hardwired to mirror LED strips; GPIO26=BTN_BLUE, GPIO32/33 now used for I2S)
@@ -65,7 +65,7 @@ This is a PlatformIO ESP32 project implementing a Simon Says memory game called 
   - **Do NOT ramp from 0** - LEDs will remain dark or flicker inconsistently
   - Fade-out to zero duty does not require minimum clamp
 - **Purpose**: Guarantees instant visual feedback on short button presses
-- **Configuration**: See `PWM_MIN_EFFECTIVE_DUTY` in `shimon.h`
+- **Configuration**: See `PWM_MIN_EFFECTIVE_DUTY` in `board.h`
 
 #### Power Budget Constraint
 - **LED PSU**: 12V / 100W (~8.3A max continuous)
@@ -75,7 +75,7 @@ This is a PlatformIO ESP32 project implementing a Simon Says memory game called 
   - Any simultaneous multi-wing write must use `hw_led_all_set()` (shared HAL)
   - `hw_led_all_set()` enforces `HW_GLOBAL_DUTY_CAP = 320`: if sum of all 4 duties exceeds 320, all are scaled proportionally
   - Single-wing writes via `hw_led_duty()` are uncapped (safe by construction)
-- **Configuration**: `HW_GLOBAL_DUTY_CAP = 320` in `shimon.h`; enforced by `hw_led_all_set()` in `hw.cpp`
+- **Configuration**: `HW_GLOBAL_DUTY_CAP = 320` in `board.h`; enforced by `hw_led_all_set()` in `hw.cpp`
 
 #### PWM Configuration
 - **Method**: `analogWrite()` / ESP32 LEDC backend
@@ -225,7 +225,7 @@ pio run -e hardware -t upload
 pio device monitor -e hardware
 ```
 
-**Hardware Pin Assignments** (from include/shimon.h):
+**Hardware Pin Assignments** (from include/board.h):
 ```
 LED Strips (MOSFET gates): BLUE=D23, RED=D19, GREEN=D18, YELLOW=D5
 Button Inputs:             BLUE=D26, RED=D13, GREEN=D14, YELLOW=D27
@@ -471,7 +471,9 @@ Full details in `GAME_ONLY_REQUIREMENTS.md` (authoritative for this branch).
 - **Sim build removed**: `[env:sim]`, `wokwi.toml`, `diagram.json` and all `USE_WOKWI` code deleted — hardware envs only.
 - **Branch renamed** `event/midburn-oct-2026` → `game-only` (Dec 2026). Sibling build `party-only` (Variant P board: SPDIF→I2S + DIN MIDI, no DFPlayer) shares the hardware layer via `hw/common` — see `SYSTEM_REQUIREMENTS.md §14` and `hardware-baseline.md §1.1`.
 
-**Pending:** shared hardware layer refactor — `include/board.h` (pins + hw limits + system constants) split out of `shimon.h`, `src/sys.cpp` (boot, mode menu, passive mode, uptime) extracted from `main.cpp`; no behavior change. See `GAME_ONLY_REQUIREMENTS.md §6.10`.
+- **Shared hardware layer** (Dec 2026): `include/board.h` (pins, hw limits, debounce, system-health constants) split out of `shimon.h`; `include/sys.h` + `src/sys.cpp` (boot checks, mode menu, passive mode, uptime, ghost monitor) extracted from `main.cpp`; `hw.h` now includes `board.h`. No behavior change. See `GAME_ONLY_REQUIREMENTS.md §6.10`.
+
+**Pending:** hardware test of the shared-layer refactor on the game board.
 
 ### Updates (November 2025)
 **Branch**: `feat/logic-change`
@@ -588,11 +590,13 @@ Or add to system PATH: `C:\Users\galtr\.platformio\penv\Scripts`
 
 ## File Structure
 
-- `src/main.cpp`: Top-level mode selection FSM and loop dispatcher (BLUE=Game, RED=Diag, GREEN=Stats, YELLOW=Stress)
+- `src/main.cpp`: Mode list + dispatch (BLUE=Game, RED=Diag, GREEN=Stats, YELLOW=Stress), DFPlayer health checks
 - `src/stats.cpp` + `src/stats.h`: Shared persistent stats (NVS game counter + per-difficulty high scores)
 - `src/mode_stats.cpp` + `src/mode_stats.h`: Stats Mode — Wi-Fi AP "Shimon-Stats" + web page at http://192.168.4.1
+- `include/board.h`: **Shared** (with `party-only`) — single source of truth for pins, hardware limits, debounce and system-health constants
 - `include/hw.h` + `src/hw.cpp`: **Shared hardware abstraction layer** — Color enum, LED PWM, button debounce
-- `include/shimon.h`: **Single source of truth** for all hardware pin assignments and tunable parameters
+- `include/sys.h` + `src/sys.cpp`: **Shared system services** — boot checks, mode selection menu, passive mode, uptime log, ghost monitor
+- `include/shimon.h`: Game-build settings (`SHIMON_VERSION`, game tuning, audio file map); includes `board.h`
 - `src/mode_game.cpp`: Simon Says game logic
 - `src/mode_stress.cpp` + `src/mode_stress.h`: Stress test mode — LED rotation, DFPlayer audio, ghost-click monitoring
 - `src/mode_diagnostic.cpp` + `src/mode_diagnostic.h`: 3-phase diagnostic (A=LED / B=Buttons / E=DFPlayer)
