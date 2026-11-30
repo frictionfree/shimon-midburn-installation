@@ -5,71 +5,13 @@
 // SHIMON BUTTERFLY SIMON SAYS GAME - CONFIGURATION HEADER
 // =============================================================================
 // This file contains all user-configurable settings for the Shimon game.
+// Pins and hardware constants shared with the party-only build live in board.h.
 // Modify these values to customize the game experience without touching the main code.
 // =============================================================================
 
 #define SHIMON_VERSION "1.0"
 
-// Matches verified wiring as of Nov 2025 (Channel 1=Blue, 2=Red, 3=Green, 4=Yellow)
-
-// --- Hardware Pin Configuration ---
-// LED strip MOSFET gates (all on right header now)
-constexpr uint8_t LED_BLUE   = 23;  // Blue  strip gate (GPIO23)
-constexpr uint8_t LED_RED    = 19;  // Red   strip gate (GPIO19)
-constexpr uint8_t LED_GREEN  = 18;  // Green strip gate (GPIO18)
-constexpr uint8_t LED_YELLOW = 5;   // Yellow strip gate (GPIO5)
-
-// Button inputs (to GND, use INPUT_PULLUP)
-// All four pins are on the right header, grouped together away from LED pins.
-constexpr uint8_t BTN_BLUE   = 26;  // Blue  button input (GPIO26) — moved from GPIO32 Mar 2026
-constexpr uint8_t BTN_RED    = 13;  // Red   button input (GPIO13)
-constexpr uint8_t BTN_GREEN  = 14;  // Green button input (GPIO14)
-constexpr uint8_t BTN_YELLOW = 27;  // Yellow button input (GPIO27)
-
-// Button LEDs - HARDWARE-CONTROLLED (GPIOs UNUSED/RESERVED)
-// NOTE: Button LEDs are hardwired to mirror LED strips via MOSFET channels.
-// Button LEDs automatically turn on/off when LED strips do (hardware-controlled).
-// NOTE: GPIO26 is now BTN_BLUE; GPIO32 is now I2S DATA; GPIO33 is now I2S BCLK.
-
-// DFPlayer (Serial2)
-// (DFP_RX2 / DFP_TX2 removed — use DFPLAYER_RX / DFPLAYER_TX below)
-
-// RESERVED — wired on the board but unused by this game-only build (Party Mode removed):
-//   I2S audio input: BCLK=GPIO33, LRCK=GPIO25, DATA=GPIO32
-//   MIDI clock input: RX=GPIO34 (UART1, 31250 bps)
-// Do not reassign these GPIOs.
-
-// --- Notes ---
-// - Button switches: connect to GND (use INPUT_PULLUP with 10kΩ pull-up + 100nF + 1µF caps to GND).
-// - Button LEDs: HARDWARE-CONTROLLED (12V LEDs hardwired to mirror LED strips via MOSFET).
-// - MOSFET gates: GPIO → 330Ω → Gate; 10k Gate→GND.
-//   Drain → LED strip "–"; strip "+" → +12V rail.
-// - Common ground shared between ESP32, PSU, and DFPlayer.
-// - Keep TVS diode (SA5.0A) across +5V/GND after main fuse.
-// - Add per-channel PTC fuses on LED + lines after tests.
-// - See hardware-baseline.md for complete as-built hardware documentation.
-
-constexpr uint8_t LED_SERVICE = 2;  // Service/heartbeat LED pin (onboard LED)
-
-// DFPlayer Mini pins
-constexpr uint8_t DFPLAYER_RX = 16;  // ESP32 pin connected to DFPlayer TX
-constexpr uint8_t DFPLAYER_TX = 17;  // ESP32 pin connected to DFPlayer RX
-
-// --- Hardware Constraints (FROM AS-BUILT BASELINE - DO NOT MODIFY) ---
-// These values are validated in hardware and must be respected by all firmware.
-
-// PWM Minimum Duty (MOSFET Conduction Threshold)
-// IRF540N MOSFETs driven at 3.3V do not conduct linearly below this duty value.
-// Firmware MUST jump to this minimum on LED activation for instant visual feedback.
-constexpr uint8_t PWM_MIN_EFFECTIVE_DUTY = 70;  // Minimum duty for visible LED output (70/255)
-
-// Power Budget Constraint
-// LED PSU: 12V / 100W (~8.3A max). Each wing uses ~3A at full brightness.
-// hw_led_all_set() enforces this cap: sum of all 4 channel duties must not exceed 320.
-// 320/255 × 3A/wing ≈ 3.8A total — safe below the 8.3A limit even with transient peaks.
-constexpr uint16_t HW_GLOBAL_DUTY_CAP = 320;
-
-// PWM frequency/resolution: see HW_PWM_FREQ / HW_PWM_BITS in hw.h (12.5 kHz, 8-bit).
+#include "board.h"  // Shared pins, hardware limits, debounce and system constants
 
 // --- Game Timing Configuration ---
 // Adjust these values to change game difficulty and pacing
@@ -150,16 +92,6 @@ constexpr bool ENABLE_ANTI_REPETITION = true;    // Avoid playing same variation
 constexpr bool CONFUSER_MUST_DIFFER = true;      // If true, spoken color must differ from LED color
 // Note: ENABLE_AUDIO_CONFUSER is configured automatically based on selected difficulty level
 
-// Button Debounce Settings
-// HW_BTN_GHOST_MS_STANDARD: minimum hold time for press confirmation in normal states.
-// 15 ms is safe given hardware RC debouncing (10kΩ + 100nF per button); electrical
-// ghosts from MOSFET switching are sub-ms and are filtered by the RC network.
-// HW_BTN_GHOST_MS_FAST: hold time used in active-input states (SEQ_INPUT, diag Phase B).
-// 20 ms compensates for faster loop speed vs original firmware; filters contact bounce
-// on release without affecting responsiveness (real taps last 50ms+).
-constexpr uint32_t HW_BTN_GHOST_MS_STANDARD = 15;  // Normal debounce hold (ms)
-constexpr uint32_t HW_BTN_GHOST_MS_FAST     = 20;  // Fast-input debounce hold (ms)
-
 // --- Scoring ---
 // Score = length of the longest sequence the player repeated correctly (0 if the first one failed).
 // Strong-scorer thresholds pick the personalized game over message (0053-0056 vs 0057)
@@ -191,13 +123,7 @@ constexpr unsigned long INSTRUCTIONS_PATTERN_DELAY_MS = 300; // Instructions pat
 // Do not modify anything below this line unless you understand the code structure
 // =============================================================================
 
-// --- System Health / Passive Mode ---
-constexpr uint32_t STUCK_BUTTON_MS           = 2000;    // button held at boot to trigger passive (ms)
-constexpr uint32_t YELLOW_EXIT_HOLD_MS       = 3000;    // yellow hold to exit to mode selection (ms)
-constexpr uint8_t  GHOST_STORM_COUNT         = 10;      // ghost clicks within window to trigger passive
-constexpr uint32_t GHOST_STORM_WINDOW_MS     = 30000;   // sliding window for ghost counting (ms)
+// --- Game Health ---
 constexpr uint8_t  AUDIO_FAIL_THRESHOLD      = 3;       // consecutive audio timeouts → passive
-constexpr uint8_t  PASSIVE_MAX_RETRIES       = 3;       // auto-restart attempts from passive mode
-constexpr uint32_t PASSIVE_RETRY_INTERVAL_MS = 300000;  // interval between auto-restarts (ms, 5 min)
 
 #endif // SHIMON_H

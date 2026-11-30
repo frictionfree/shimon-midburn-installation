@@ -568,7 +568,7 @@ After all phases complete and the summary is printed:
 
 ## 14. Branch Structure & Shared Hardware Layer
 
-**Status:** Planned (Dec 2026) — documented before implementation. Code refactor tracked in `GAME_ONLY_REQUIREMENTS.md §6.10`.
+**Status:** Shared layer implemented on `game-only` (Dec 2026, `GAME_ONLY_REQUIREMENTS.md §6.10`); game-board hardware test pending.
 
 ### 14.1 Branches
 
@@ -607,12 +607,12 @@ Moved out of `main.cpp` so both builds get identical boot/health behavior. Build
 | `sys_uptime_str()` | `"XhYYmZZs"` uptime string |
 | `sys_boot()` | Reset-reason log; clears passive retry counter on cold start / brownout |
 | `sys_boot_yellow_held()` | Yellow held at boot → wait for release → `true` (enter Mode Selection) |
-| `sys_boot_stuck_button()` | Any button held > `STUCK_BUTTON_MS` → Passive Mode |
-| `sys_mode_select(labels[4])` | Mode Selection menu (1 s rotation, confirm animation, Yellow 3 s → restart); labels supplied by the build; returns the pressed `Color` |
+| `sys_boot_stuck_button()` | Any button held > `STUCK_BUTTON_MS` → Passive Mode, returns `true` |
+| `sys_mode_select(names[4], hints[4])` | Mode Selection menu (1 s rotation, confirm animation, Yellow 3 s → restart); mode names + menu hints supplied by the build; returns the pressed `Color` |
 | `sys_enter_passive(reason)` / `sys_is_passive()` / `sys_passive_tick()` | Passive Mode: RED breathing, auto-restart every 5 min (max 3), Yellow 3 s exit |
 | `sys_yellow_exit()` | `true` when Yellow held ≥ `YELLOW_EXIT_HOLD_MS` (caller stops its mode, then `ESP.restart()`) |
 | `sys_uptime_tick(modeName)` | `[SYS] Uptime` log every 5 min |
-| `sys_ghost_monitor_tick()` | Ghost-storm counter; returns `true` on storm (trigger currently disabled by callers) |
+| `sys_ghost_monitor_reset()` / `sys_ghost_monitor_tick()` | Ghost-storm counter; tick returns `true` on storm (not called — trigger disabled) |
 
 Serial log lines stay the same, except that "restarting to game mode" becomes "restarting to default mode".
 

@@ -100,7 +100,7 @@ Some mixers emit continuous clock without reliable START/STOP messages.
 
 ### Hardware Reference
 
-Pin and baud constants: `MIDI_PIN_RX = 34`, `MIDI_BAUD_RATE = 31250` in `shimon.h`.
+Pin and baud constants: `MIDI_PIN_RX = 34`, `MIDI_BAUD_RATE = 31250` in `board.h` (shared).
 See `hardware-baseline.md` Section 10 for optocoupler circuit details.
 
 ---
@@ -139,7 +139,7 @@ After `CLOCK_HOLD_RESUME_BEATS` (8) consecutive beats whose IIR-candidate BPM is
 
 ### Hardware Reference
 
-Pin constants: `I2S_PIN_BCLK = 33`, `I2S_PIN_LRCK = 25`, `I2S_PIN_DATA = 32`, `I2S_SAMPLE_RATE = 48000` in `shimon.h`.
+Pin constants: `I2S_PIN_BCLK = 33`, `I2S_PIN_LRCK = 25`, `I2S_PIN_DATA = 32`, `I2S_SAMPLE_RATE = 48000` in `board.h` (shared).
 See `hardware-baseline.md` Section 9 for converter wiring and signal format:
 - 48 kHz sample rate
 - 24-bit right-justified in 32-bit words
@@ -569,7 +569,7 @@ If `I_EST_A > I_BUDGET_A`: proportionally scale all duties.
 
 Guarantees: No PSU overload, no brownouts.
 
-**Implementation:** The runtime clamp is enforced by `hw_led_all_set(duties[4])` in the shared HAL (`hw.cpp`). Any write of all four channels in party mode must go through this function. The cap constant is `HW_GLOBAL_DUTY_CAP = 320` (defined in `shimon.h`); if the sum of all four duties exceeds 320, all are scaled proportionally before writing to LEDC. Single-channel writes via `hw_led_duty()` are uncapped by design — callers that write one wing at a time are safe by construction.
+**Implementation:** The runtime clamp is enforced by `hw_led_all_set(duties[4])` in the shared HAL (`hw.cpp`). Any write of all four channels in party mode must go through this function. The cap constant is `HW_GLOBAL_DUTY_CAP = 320` (defined in the shared `board.h`); if the sum of all four duties exceeds 320, all are scaled proportionally before writing to LEDC. Single-channel writes via `hw_led_duty()` are uncapped by design — callers that write one wing at a time are safe by construction.
 
 ---
 
