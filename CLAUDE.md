@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+> **Branch `party-only` (Dec 2026) — requirements written, implementation not started.** This branch will become the party-only build for the Variant P board (SPDIF→I2S + DIN MIDI, no DFPlayer). **`PARTY_ONLY_REQUIREMENTS.md` is authoritative here.** The code and the rest of this file still describe the game-only build until steps P2–P7 (`PARTY_ONLY_REQUIREMENTS.md §8`); this file is rewritten for the party build in P7. Shared hardware files are synced through `hw/common` (`SYSTEM_REQUIREMENTS.md §14`).
+
 ## Development Workflow
 
 **IMPORTANT**: Before suggesting code changes:

@@ -5,6 +5,8 @@
 
 This document defines requirements specific to Party Mode operation. System-level requirements (mode selection, boot sequence, failure handling) are defined in `SYSTEM_REQUIREMENTS.md`. Hardware constraints are defined in `hardware-baseline.md`.
 
+> **`party-only` branch (Dec 2026):** build-level behavior (auto-boot to Party Mode, mode menu, Yellow 3 s exit, Passive Mode, diagnostic, stress test, waiting-state change) is defined in `PARTY_ONLY_REQUIREMENTS.md`, which takes precedence over this document and `SYSTEM_REQUIREMENTS.md` where they differ. Party Mode code is ported from commit `3d79383`.
+
 ---
 
 ## 1. Purpose of Party Mode
@@ -386,7 +388,7 @@ Party mode starts immediately: `processMidi()` begins counting ticks, baseline l
 ### No MIDI on Entry (Waiting State)
 If no MIDI clock is detected after mode selection:
 - **Visual:** GREEN LED flashes slowly (500ms on / 500ms off) as a waiting indicator
-- **Timeout:** If MIDI does not arrive within **60 seconds**, party mode calls `party_stop()` and returns to mode selection via `ESP.restart()`
+- **Timeout:** If MIDI does not arrive within **60 seconds**, party mode calls `party_stop()` and returns to mode selection via `ESP.restart()` *(unified build; on `party-only` the box waits indefinitely — `PARTY_ONLY_REQUIREMENTS.md §2.4`)*
 - **On MIDI arrival:** `processMidi()` sets `seenAnyClock = true` on the first received tick. The next `party_tick()` exits the waiting state and flows into normal processing — no re-init required
 
 **Implementation:** `processMidi()` always runs first in `party_tick()`. If `!seenAnyClock`, all downstream processing is skipped and the waiting visual + timeout are handled instead. Once `seenAnyClock` is set, the gate opens and normal party mode operation begins.
@@ -397,11 +399,11 @@ If no MIDI clock is detected after mode selection:
 
 | Condition | Classification | Action |
 |-----------|----------------|--------|
-| Clock lost, audio continues | FAILURE | Suspend state machine, visual fail indicator |
-| Audio lost, clock continues | FAILURE | Suspend state machine, visual fail indicator |
-| Both cease within ~1s | MUSIC_STOP | Safe STANDARD, preserve baseline |
+| Clock lost (> `CLOCK_LOSS_US` = 1.5 s), audio continues | FAILURE (`SYS_FAIL`) | Suspend state machine, blinking-red fail indicator; auto-recovers when clock returns (`AUTO_RESYNC`) |
+| Audio lost (> `AUDIO_LOSS_US` = 1.5 s), clock continues | DEGRADED (not a failure) | STD patterns continue on the beat, audio analysis frozen; baseline reset for fast re-learning on recovery (`AUDIO_DEGRADED` / `AUDIO_RECOVERED`) |
+| Both cease within ~1s | MUSIC_STOP | Clean stop, back to the waiting state; 60 s to resume (unified build) |
 
-**MUSIC_STOP** is not a failure - it represents coordinated stop of timing and audio.
+**MUSIC_STOP** is not a failure - it represents coordinated stop of timing and audio. Audio loss alone never triggers `SYS_FAIL` (since `3d79383`; `CLOCK_LOSS_US` raised 600 → 1500 ms because the DJM-900NXS2 briefly drops MIDI during track transitions). Validated against a 90-minute DJM field log.
 
 ### FAIL State Behavior
 
