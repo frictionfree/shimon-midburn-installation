@@ -85,7 +85,7 @@ Easiest way: system power **off**, ESP32 on USB only (DFPlayer unpowered), press
 - [ ] `[AUDIO] DFPlayer initialization failed! ...` then `[PASSIVE] Entering at ...: DFPlayer init failed`
 - [ ] Red breathing; `[PASSIVE] DFPlayer init failed — auto-restart in N s (attempt 1/3)` every 60 s
 - [ ] *(optional, 5 min)* `[PASSIVE] Auto-restart attempt 1/3 — restarting to default mode.` → reboots, `passiveRetries=1` in the boot line
-- [ ] Turn system power on, press EN → normal boot (T1 lines, `passiveRetries` cleared only on a full power-cycle)
+- [ ] Turn system power on, press EN → normal boot (T1 lines; EN normally reports as a power-on reset, so `passiveRetries=0` again — note the reset reason you see)
 
 ### T6 — Uptime log
 
