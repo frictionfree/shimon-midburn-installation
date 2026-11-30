@@ -1,40 +1,11 @@
-/*
-  Shimon – Party Mode (I2S) + Ableton MIDI Clock (bar.beat logs) – Debug v8.1 + VISUALS v1
-  + Failure/MusicStop classifier (Clock-only loss / Audio-only loss / Simultaneous stop)
-
-  v8.1 focus: eliminate "short burst" false DROP positives.
-
-  DROP Detection = Return-Impact model (BREAK-only)
-  - DROP is detected ONLY in BREAK_CONFIRMED via:
-      Phase A: detect "Return Start" when kick returns vs BREAK floor (window-level)
-      Phase B: track peaks for a short window and classify:
-        DROP = high-impact return (kick strong + lift vs break floor)
-        otherwise: no DROP (return expires)
-
-  Sanity / anti-burst mechanism (SINGLE mechanism)
-  - REMOVED bar-level sanity check (RESTORE_RR_MIN) entirely.
-  - Added post-DROP kick verification (window-level, 75ms):
-      After DROP entry, require kick to stay present often enough within a short budget.
-      If verification fails -> cancel DROP back to BREAK (not STD).
-
-  Other policy behavior preserved:
-  - Baseline learns ONLY in STANDARD and only on qualified bars; frozen in CAND/BREAK/DROP.
-  - STANDARD -> CAND: kick absence mandatory (bar-level) + window persistence protection.
-  - CAND -> BREAK: after CAND_MIN_BARS, 2 consecutive deep bars.
-  - CAND -> STANDARD recovery: bar-level 1 bar meeting thresholds.
-  - BREAK -> STANDARD recovery: bar-level 1 bar meeting thresholds,
-      but blocked while returnActive==true to avoid stealing the return moment.
-  - BREAK floor updates only while in BREAK, and is FROZEN while returnActive==true.
-  - DROP duration: fixed DROP_BARS from onset, exit at bar boundary.
-*/
+// Shimon – Party Mode: I2S audio analysis + MIDI clock beat sync + visual pattern engine
 
 
 #include <Arduino.h>
 #include "driver/i2s.h"
-
-// ---------- VISUAL TYPES MUST BE ABOVE ANY FUNCTIONS ----------
-enum Wing : uint8_t { W_BLUE=0, W_RED=1, W_GREEN=2, W_YELLOW=3 };
-enum VisualMode : uint8_t { VIS_STD=0, VIS_BREAK=1, VIS_DROP=2, VIS_DEBUG=3 };
+#include "mode_party.h"
+#include "hw.h"
+#include "party_patterns.h"
 
 // ---------- FAILURE TYPES (MUST BE ABOVE ANY FUNCTIONS) ----------
 enum SystemMode : uint8_t { SYS_OK=0, SYS_FAIL=1 };
@@ -44,51 +15,15 @@ static bool clockLostLatched = false;
 static bool audioLostLatched = false;
 static uint32_t clockLostAtUs = 0;
 static uint32_t audioLostAtUs = 0;
-static bool prevBothPresent = false;
 
-// ---------------- STATE (place FIRST to avoid Arduino prototype issues) ----------------
-enum ContextState : uint8_t {
-  STANDARD = 0,
-  BREAK_CANDIDATE = 1,
-  BREAK_CONFIRMED = 2,
-  DROP = 3
-};
+// Audio-degraded mode: MIDI present but I2S signal absent.
+// Patterns continue (STD only); audio analysis frozen until signal recovers.
+static bool sysAudioDegraded   = false;
+static uint32_t audioDegradedSince = 0;
 
-static const char* ctxName(ContextState s) {
-  switch (s) {
-    case STANDARD: return "STD";
-    case BREAK_CANDIDATE: return "CAND";
-    case BREAK_CONFIRMED: return "BREAK";
-    case DROP: return "DROP";
-    default: return "?";
-  }
-}
-
-// ---------------- BASELINE-LOCKED LED / BUTTON PINS ----------------
-// PWM pins (locked)
-static constexpr int PIN_LED_BLUE   = 23;
-static constexpr int PIN_LED_RED    = 19;
-static constexpr int PIN_LED_GREEN  = 18;
-static constexpr int PIN_LED_YELLOW = 5;
-
-// Button input pins (locked)
-static constexpr int PIN_BTN_BLUE   = 21;
-static constexpr int PIN_BTN_RED    = 13;
-static constexpr int PIN_BTN_GREEN  = 14;
-static constexpr int PIN_BTN_YELLOW = 27;
-
-// PWM envelope (locked/validated)
-static constexpr int PWM_FREQ_HZ = 12500;
-static constexpr int PWM_RES_BITS = 8;
-
-// LEDC channels (one per wing)
-static constexpr uint8_t LEDC_CH_BLUE   = 0;
-static constexpr uint8_t LEDC_CH_RED    = 1;
-static constexpr uint8_t LEDC_CH_GREEN  = 2;
-static constexpr uint8_t LEDC_CH_YELLOW = 3;
-
-// MOSFET minimum visible duty behavior (empirically ~70/255)
-static constexpr uint8_t MIN_VISIBLE_DUTY = 70;
+// ---------------- STATE ----------------
+// ContextState enum is defined in party_patterns.h
+static const char* ctxName(ContextState s) { return pp_ctxName(s); }
 
 // ---------------- DEBUG CONTROL ----------------
 // Set to true for verbose beat-by-beat logging (beats 2,3,4 within bars)
@@ -98,7 +33,7 @@ static constexpr bool DEBUG_BEAT_LOG = false;
 // Set to true to log baseline updates and skips at every bar boundary.
 // Logs BASE_UPDATE (qualified bar + new baseline values + ratios)
 // and BASE_SKIP (rejected bar + skip reason) to track baseline development.
-static constexpr bool DEBUG_BASELINE_LOG = true;
+static constexpr bool DEBUG_BASELINE_LOG = false; // flip to true to log BASE_SKIP/BASE_UPDATE per bar
 
 // ---------------- VISUAL TUNABLES ----------------
 static constexpr uint8_t DEBUG_BRIGHT = 200;
@@ -111,9 +46,6 @@ static constexpr float CAND_DIM     = 0.55f;  // Multiplier on STANDARD during C
 
 // Base brightness before state cap (max duty request)
 static constexpr uint8_t BASE_BRIGHT = 235;
-
-// Global power cap (safety net). If sum of channel duties > cap, scale down.
-static constexpr uint16_t GLOBAL_DUTY_CAP = 320;
 
 // Pattern window length
 static constexpr uint8_t PATTERN_LEN_BARS = 8;
@@ -130,16 +62,13 @@ static constexpr float DROP_OVERLAP_FRAC = 0.10f;
 
 // ---------------- I2S ----------------
 static constexpr i2s_port_t I2S_PORT = I2S_NUM_0;
-static constexpr int PIN_I2S_BCLK = 26;
-static constexpr int PIN_I2S_LRCK = 25;
-static constexpr int PIN_I2S_DATA = 22;
+// I2S_PIN_BCLK / I2S_PIN_LRCK / I2S_PIN_DATA / I2S_SAMPLE_RATE defined in shimon.h
 
-static constexpr int SAMPLE_RATE = 48000;
 static constexpr int I2S_READ_FRAMES = 256;
 
 // -------------- MONITOR WINDOW (policy) --------------
 static constexpr uint32_t MONITOR_WIN_MS = 75;
-static constexpr uint32_t WIN_SAMPLES = (SAMPLE_RATE * MONITOR_WIN_MS) / 1000;
+static constexpr uint32_t WIN_SAMPLES = (I2S_SAMPLE_RATE * MONITOR_WIN_MS) / 1000;
 
 // -------------- FILTERS --------------
 static constexpr float LP_ENV_ALPHA = 0.010f;
@@ -184,7 +113,7 @@ static constexpr float BASELINE_UPDATE_TR_MAX = 1.10f;
 
 // -------------- CAND / BREAK / RECOVERY (policy) --------------
 static constexpr float KICK_GONE_KR_MAX = 0.60f;    // kR < 0.60 triggers CAND
-static constexpr int   CAND_MIN_BARS    = 1;        // minimum bars in CAND before BREAK eval
+static constexpr int   CAND_MIN_BARS    = 0;        // minimum bars in CAND before BREAK eval (0 = allow deep eval on entry bar)
 
 static constexpr float DEEP_BREAK_TR_MAX  = 0.55f;
 static constexpr float DEEP_BREAK_RMS_MAX = 0.80f;
@@ -247,6 +176,14 @@ static constexpr float   CLOCK_HOLD_JUMP_BPM     = 8.0f;  // enter hold if jump 
 static constexpr float   CLOCK_HOLD_RESUME_BPM   = 4.0f;  // stable = within this of hold ref
 static constexpr uint8_t CLOCK_HOLD_RESUME_BEATS = 8;     // consecutive stable beats to release
 
+// -------------- BPM RANGE + SPIKE GUARDS (D1 / D2) --------------
+// D1: reject any beat whose smoothed BPM lands outside the expected DJ range.
+// D2: reject a single-beat spike larger than BPM_SPIKE_MAX regardless of state.
+// Both guards fire before CLOCK_HOLD; lastBeatIntervalUs is left unchanged on reject.
+static constexpr float BPM_RANGE_MIN = 80.0f;   // D1: below this = corrupt clock
+static constexpr float BPM_RANGE_MAX = 160.0f;  // D1: above this = corrupt clock
+static constexpr float BPM_SPIKE_MAX = 20.0f;   // D2: max single-beat delta (BPM)
+
 static bool     clockHoldActive      = false;
 static uint32_t bpmHoldIntervalUs    = 0;   // frozen timing reference (us/beat)
 static uint8_t  clockHoldStableBeats = 0;   // consecutive beats stable toward release
@@ -255,9 +192,6 @@ static uint8_t  clockHoldStableBeats = 0;   // consecutive beats stable toward r
 static volatile uint32_t curBarForEvents = 0;
 static volatile uint8_t  curBeatForEvents = 0;
 
-// ---------------- Beat index (must be above visuals use) ----------------
-static uint32_t gBeatIndex = 0;
-static inline uint32_t globalBeatIndex() { return gBeatIndex; }
 
 // ---------------- I2S accumulators ----------------
 static uint32_t barN = 0, winN = 0;
@@ -334,12 +268,15 @@ static FailReason failReason = FAIL_NONE;
 // Presence tracking
 static bool seenAnyClock = false;
 static uint32_t lastClockUs = 0;
+static uint32_t noMidiStartMs = 0;  // set at party_init(); used for 60s no-MIDI timeout
 
 static bool seenAnyAudio = false;
 static uint32_t lastAudioUs = 0;
 
-// Thresholds (tune later)
-static constexpr uint32_t CLOCK_LOSS_US = 600000;      // 0.6s
+// Thresholds
+// CLOCK_LOSS_US: 1.5s — DJM-900 can briefly drop MIDI during track transitions;
+// 600ms was too tight and caused false FAIL triggers in the field.
+static constexpr uint32_t CLOCK_LOSS_US = 1500000;     // 1.5s
 static constexpr uint32_t AUDIO_LOSS_US = 1500000;     // 1.5s
 static constexpr uint32_t STOP_COINCIDE_US = 1000000;  // 1.0s window
 static constexpr float    AUDIO_PRESENT_MIN_RMS = 0.004f;
@@ -372,586 +309,14 @@ static void logEvent(const char* e) {
                 e, (unsigned long)curBarForEvents, (unsigned)curBeatForEvents);
 }
 
-// ---------------- VISUALS ----------------
-
-// IMPORTANT: pin map must match Wing enum ordering above
-static const int WING_PINS[4] = { PIN_LED_BLUE, PIN_LED_RED, PIN_LED_GREEN, PIN_LED_YELLOW };
-static const uint8_t WING_CHANNELS[4] = { LEDC_CH_BLUE, LEDC_CH_RED, LEDC_CH_GREEN, LEDC_CH_YELLOW };
-
-// Physical rotation order (clockwise from top-left): W1=BLUE, W2=RED, W3=GREEN, W4=YELLOW
-static const Wing CW_ORDER[4]  = { W_BLUE, W_RED, W_GREEN, W_YELLOW };
-static const Wing CCW_ORDER[4] = { W_BLUE, W_YELLOW, W_GREEN, W_RED };
-
-static VisualMode visMode = VIS_STD;
-
-// Per-wing current output duty
-static uint8_t outDuty[4] = {0,0,0,0};
-
-// Per-wing brightness request (0.0-1.0, before caps)
-static float wingRequest[4] = {0,0,0,0};
-
-// Optional debug trigger
-static bool debugForced = false;
-
-// ---------------- PATTERN FRAMEWORK ----------------
-
-// Pattern IDs
-enum PatternID : uint8_t {
-  PAT_STD_01 = 0,   // Groove Rotation
-  PAT_STD_02 = 1,   // Edge Oscillation Walk
-  PAT_STD_03 = 2,   // Diagonal Pairs
-  PAT_BRK_01 = 3,   // Slow Drift Relay
-  PAT_BRK_02 = 4,   // Breathing Anchor
-  PAT_BRK_03 = 5,   // Dual Flow Weave
-  PAT_DRP_01 = 6,   // Impact Chase
-  PAT_DRP_02 = 7,   // Alternating Burst Drive
-  PAT_DRP_03 = 8,   // Expanding Impact Wave
-  PAT_COUNT  = 9
-};
-
-// Pattern catalogs per state
-static const PatternID STD_PATTERNS[3] = { PAT_STD_01, PAT_STD_02, PAT_STD_03 };
-static const PatternID BRK_PATTERNS[3] = { PAT_BRK_01, PAT_BRK_02, PAT_BRK_03 };
-static const PatternID DRP_PATTERNS[3] = { PAT_DRP_01, PAT_DRP_02, PAT_DRP_03 };
-
-// Short pattern names for logging
-static const char* patternName(PatternID p) {
-  switch (p) {
-    case PAT_STD_01: return "S-1";
-    case PAT_STD_02: return "S-2";
-    case PAT_STD_03: return "S-3";
-    case PAT_BRK_01: return "B-1";
-    case PAT_BRK_02: return "B-2";
-    case PAT_BRK_03: return "B-3";
-    case PAT_DRP_01: return "D-1";
-    case PAT_DRP_02: return "D-2";
-    case PAT_DRP_03: return "D-3";
-    default: return "?";
-  }
-}
-
-// Calculate current BPM from beat interval
+// ---------------- BPM helper (used by failure-overlay logs) ----------------
 static float currentBPM() {
   if (lastBeatIntervalUs == 0) return 0.0f;
   return 60000000.0f / (float)lastBeatIntervalUs;
 }
 
-// Round-robin indices (persist while powered)
-static uint8_t stdPatternIdx = 0;
-static uint8_t brkPatternIdx = 0;
-static uint8_t drpPatternIdx = 0;
+// PatternID enum is defined in party_patterns.h
 
-// Current active pattern
-static PatternID activePattern = PAT_STD_01;
-
-// Pattern execution context
-static uint8_t patWindowBar = 0;      // 1-8 within 8-bar window
-static uint8_t patWindowBeat = 1;     // 1-4 within bar
-static uint32_t patWindowStartBeat = 0;  // Global beat at window start
-
-// BREAK crossfade state
-static bool breakFading = false;
-static Wing breakFrom = W_BLUE;
-static Wing breakTo = W_GREEN;
-static uint32_t breakFadeStartUs = 0;
-static uint32_t breakFadeDurUs = 1000000;
-static Wing brkLastWing = W_BLUE;     // For no-repeat rule
-
-// DROP timing state
-static uint8_t dropStep = 0;
-static uint32_t lastHalfBeatUs = 0;
-static uint32_t halfBeatUs = 250000;
-
-// STD-02 retrigger state
-static bool std02IsAccent = false;
-static uint32_t std02RetriggerUs = 0;
-
-static inline void writeWingDuty(Wing w, uint8_t duty) {
-  ledcWrite(WING_CHANNELS[w], duty);
-  outDuty[w] = duty;
-}
-
-static uint8_t dutyFromLevel(float level01, uint8_t target) {
-  level01 = clamp01(level01);
-  if (level01 <= 0.0f) return 0;
-  if (target <= MIN_VISIBLE_DUTY) return target;
-  float d = (float)MIN_VISIBLE_DUTY + level01 * ((float)target - (float)MIN_VISIBLE_DUTY);
-  if (d < 0) d = 0;
-  if (d > 255) d = 255;
-  return (uint8_t)(d + 0.5f);
-}
-
-static void applyGlobalCap(uint8_t req[4]) {
-  uint16_t sum = (uint16_t)req[0] + req[1] + req[2] + req[3];
-  if (sum <= GLOBAL_DUTY_CAP || sum == 0) return;
-
-  float scale = (float)GLOBAL_DUTY_CAP / (float)sum;
-  for (int i = 0; i < 4; i++) {
-    if (req[i] == 0) continue;
-    float v = (float)req[i] * scale;
-    req[i] = (uint8_t)(v + 0.5f);
-    if (req[i] > 0 && req[i] < MIN_VISIBLE_DUTY) req[i] = MIN_VISIBLE_DUTY;
-  }
-}
-
-static void allOff() {
-  for (int i = 0; i < 4; i++) writeWingDuty((Wing)i, 0);
-}
-
-// Clear all wing requests
-static void clearRequests() {
-  for (int i = 0; i < 4; i++) wingRequest[i] = 0.0f;
-}
-
-// Set a wing's brightness request (0.0-1.0)
-static void setWing(Wing w, float brightness) {
-  if (w >= 4) {
-    Serial.printf("WING_OOB setWing w=%u pos=%lu.%u\n",
-                  (unsigned)w, (unsigned long)curBarForEvents, (unsigned)curBeatForEvents);
-    return;
-  }
-  wingRequest[w] = clamp01(brightness);
-}
-
-// Add to a wing's brightness (for overlaps)
-static void addWing(Wing w, float brightness) {
-  if (w >= 4) {
-    Serial.printf("WING_OOB addWing w=%u pos=%lu.%u\n",
-                  (unsigned)w, (unsigned long)curBarForEvents, (unsigned)curBeatForEvents);
-    return;
-  }
-  wingRequest[w] = clamp01(wingRequest[w] + brightness);
-}
-
-// Get state brightness cap
-static float getStateCap() {
-  switch (state) {
-    case STANDARD: return CAP_STANDARD;
-    case BREAK_CANDIDATE: return CAP_STANDARD * CAND_DIM;
-    case BREAK_CONFIRMED: return CAP_BREAK;
-    case DROP: return CAP_DROP;
-    default: return CAP_STANDARD;
-  }
-}
-
-// Apply state cap and write to LEDs
-static void commitRequests() {
-  float cap = getStateCap();
-  uint8_t duties[4];
-
-  for (int i = 0; i < 4; i++) {
-    float level = wingRequest[i] * cap;
-    duties[i] = dutyFromLevel(level, BASE_BRIGHT);
-  }
-
-  applyGlobalCap(duties);
-
-  for (int i = 0; i < 4; i++) {
-    writeWingDuty((Wing)i, duties[i]);
-  }
-}
-
-// Cosine ease for smooth fades (0.0-1.0 input, 0.0-1.0 output)
-static float easeInOut(float t) {
-  t = clamp01(t);
-  return 0.5f * (1.0f - cosf(t * 3.14159265f));
-}
-
-// ---------------- PATTERN IMPLEMENTATIONS ----------------
-
-// --- STD-01: Groove Rotation ---
-// CCW bars 1-4, CW bars 5-8, one wing per beat
-static void patStd01OnBeat(uint8_t bar, uint8_t beat) {
-  clearRequests();
-
-  // Determine direction based on phase
-  bool forward = (bar <= 4);
-
-  // Calculate position in rotation (0-3)
-  // Total beats from window start
-  uint8_t totalBeats = ((bar - 1) * 4) + (beat - 1);
-  uint8_t pos;
-
-  if (forward) {
-    pos = totalBeats % 4;  // CCW: 0,1,2,3
-  } else {
-    pos = (4 - (totalBeats % 4)) % 4;  // CW: 0,3,2,1
-  }
-
-  setWing(CW_ORDER[pos], 1.0f);
-  commitRequests();
-}
-
-// --- STD-02: Edge Oscillation Walk ---
-// Adjacent-wing oscillation that walks clockwise around the frame.
-// Bar 1 (Top Edge):    W2 → W1 → W2 → W1
-// Bar 2 (Right Edge):  W3 → W2 → W3 → W2
-// Bar 3 (Bottom Edge): W4 → W3 → W4 → W3
-// Bar 4 (Left Edge):   W1 → W4 → W1 → W4
-// Bars 5-8: repeat Bars 1-4
-static void patStd02OnBeat(uint8_t bar, uint8_t beat) {
-  clearRequests();
-
-  // Edge patterns: [beat1, beat2, beat3, beat4] for each bar
-  // Oscillates between two adjacent wings per bar
-  static const Wing EDGE_PATTERN[4][4] = {
-    { W_RED, W_BLUE, W_RED, W_BLUE },       // Bar 1: Top edge (W2↔W1)
-    { W_GREEN, W_RED, W_GREEN, W_RED },     // Bar 2: Right edge (W3↔W2)
-    { W_YELLOW, W_GREEN, W_YELLOW, W_GREEN }, // Bar 3: Bottom edge (W4↔W3)
-    { W_BLUE, W_YELLOW, W_BLUE, W_YELLOW }  // Bar 4: Left edge (W1↔W4)
-  };
-
-  // Bars 5-8 repeat bars 1-4
-  uint8_t barIdx = ((bar - 1) % 4);
-  uint8_t beatIdx = beat - 1;  // 0-3
-
-  Wing w = EDGE_PATTERN[barIdx][beatIdx];
-  setWing(w, 1.0f);
-
-  commitRequests();
-}
-
-// --- STD-03: Diagonal Pairs ---
-// Odd bars: W1↔W3, Even bars: W2↔W4, one wing per beat
-static void patStd03OnBeat(uint8_t bar, uint8_t beat) {
-  clearRequests();
-
-  bool oddBar = (bar % 2) == 1;
-  Wing pair[2];
-
-  if (oddBar) {
-    pair[0] = W_BLUE;   // W1
-    pair[1] = W_GREEN;  // W3
-  } else {
-    pair[0] = W_RED;    // W2
-    pair[1] = W_YELLOW; // W4
-  }
-
-  // Alternate within pair: beat 1,3 = pair[0]; beat 2,4 = pair[1]
-  Wing w = ((beat % 2) == 1) ? pair[0] : pair[1];
-
-  setWing(w, 1.0f);
-  commitRequests();
-}
-
-// --- BRK-01: Slow Drift Relay ---
-// 2-beat crossfades, pseudo-random sequence (no immediate repeat)
-static void patBrk01OnBeat(uint8_t bar, uint8_t beat) {
-  // Trigger new crossfade every 2 beats
-  if ((beat == 1) || (beat == 3)) {
-    Wing next = brkLastWing;
-    // Pick random different wing
-    while (next == brkLastWing) {
-      next = (Wing)(esp_random() % 4);
-    }
-
-    breakFrom = brkLastWing;
-    breakTo = next;
-    brkLastWing = next;
-    breakFading = true;
-    breakFadeStartUs = micros();
-    breakFadeDurUs = (uint32_t)BREAK_FADE_BEATS * lastBeatIntervalUs;
-  }
-  // Actual rendering happens in visualsRender() for smooth fades
-}
-
-// --- BRK-02: Breathing Anchor ---
-// Single wing holds 1 bar, fade in first 2 beats, fade out last 2 beats
-static void patBrk02OnBeat(uint8_t bar, uint8_t beat) {
-  // Select wing for this bar (cycle through)
-  Wing w = CW_ORDER[(bar - 1) % 4];
-
-  // Store for render
-  breakFrom = w;
-  breakTo = w;  // Same wing, we'll handle fade in render
-
-  if (beat == 1) {
-    breakFading = true;
-    breakFadeStartUs = micros();
-    // Full bar duration
-    breakFadeDurUs = 4 * lastBeatIntervalUs;
-  }
-}
-
-// --- BRK-03: Dual Flow Weave ---
-// Two wings active, one fading out, one fading in, transition every 2 beats
-static void patBrk03OnBeat(uint8_t bar, uint8_t beat) {
-  if ((beat == 1) || (beat == 3)) {
-    // Advance to next wing
-    Wing next = brkLastWing;
-    next = CW_ORDER[((uint8_t)next + 1) % 4];  // Sequential, not random
-
-    breakFrom = brkLastWing;
-    breakTo = next;
-    brkLastWing = next;
-    breakFading = true;
-    breakFadeStartUs = micros();
-    breakFadeDurUs = (uint32_t)BREAK_FADE_BEATS * lastBeatIntervalUs;
-  }
-}
-
-// --- DRP-01: Impact Chase ---
-// Half-beat rotation, reverse at bar 5
-static void patDrp01OnBeat(uint8_t bar, uint8_t beat) {
-  // Reset step on beat for alignment
-  bool forward = (bar <= 4);
-  uint8_t totalHalfBeats = ((bar - 1) * 8) + ((beat - 1) * 2);
-
-  if (forward) {
-    dropStep = totalHalfBeats % 8;
-  } else {
-    dropStep = (8 - (totalHalfBeats % 8)) % 8;
-  }
-
-  lastHalfBeatUs = micros();
-}
-
-static void patDrp01OnHalfBeat() {
-  dropStep = (dropStep + 1) % 8;
-  lastHalfBeatUs = micros();
-}
-
-// --- DRP-02: Alternating Burst Drive ---
-// Dual-axis 2-bar switching: W1+W3 bars 1-2,5-6; W2+W4 bars 3-4,7-8
-// Half-beat pulses alternate between axes for energy
-static bool drp02Axis13 = true;  // Track current axis for half-beat render
-
-static void patDrp02OnBeat(uint8_t bar, uint8_t beat) {
-  clearRequests();
-
-  // Determine which axis based on bar
-  drp02Axis13 = (bar == 1 || bar == 2 || bar == 5 || bar == 6);
-
-  // Strong hit on beat
-  if (drp02Axis13) {
-    setWing(W_BLUE, 1.0f);
-    setWing(W_GREEN, 1.0f);
-  } else {
-    setWing(W_RED, 1.0f);
-    setWing(W_YELLOW, 1.0f);
-  }
-
-  dropStep = 0;  // Reset for half-beat tracking
-  lastHalfBeatUs = micros();
-  commitRequests();
-}
-
-static void patDrp02OnHalfBeat() {
-  clearRequests();
-
-  // Alternate: half-beat shows opposite axis briefly
-  dropStep = (dropStep + 1) % 2;
-
-  if (dropStep == 1) {
-    // Off-beat: flash opposite axis
-    if (!drp02Axis13) {
-      setWing(W_BLUE, 0.6f);
-      setWing(W_GREEN, 0.6f);
-    } else {
-      setWing(W_RED, 0.6f);
-      setWing(W_YELLOW, 0.6f);
-    }
-  } else {
-    // Main beat: primary axis
-    if (drp02Axis13) {
-      setWing(W_BLUE, 1.0f);
-      setWing(W_GREEN, 1.0f);
-    } else {
-      setWing(W_RED, 1.0f);
-      setWing(W_YELLOW, 1.0f);
-    }
-  }
-
-  lastHalfBeatUs = micros();
-  commitRequests();
-}
-
-// --- DRP-03: Expanding Impact Wave ---
-// Bars 1-4: 1→2→3→4 wings; Bars 5-8: 4→3→2→1 wings
-static void patDrp03OnBeat(uint8_t bar, uint8_t beat) {
-  clearRequests();
-
-  uint8_t numWings;
-  if (bar <= 4) {
-    numWings = bar;  // 1,2,3,4 wings
-  } else {
-    numWings = 9 - bar;  // 4,3,2,1 wings
-  }
-
-  // Light the first N wings in CW order, with beat-based emphasis
-  for (uint8_t i = 0; i < numWings; i++) {
-    float brightness = 1.0f;
-    // Emphasize beat 1
-    if (beat == 1) brightness = 1.0f;
-    else brightness = 0.85f;
-
-    setWing(CW_ORDER[i], brightness);
-  }
-
-  lastHalfBeatUs = micros();
-  commitRequests();
-}
-
-static void patDrp03OnHalfBeat() {
-  // Half-beat shimmer during multi-wing phases
-  lastHalfBeatUs = micros();
-}
-
-// ---------------- PATTERN DISPATCH ----------------
-
-static void patternOnBeat(uint8_t bar, uint8_t beat) {
-  switch (activePattern) {
-    case PAT_STD_01: patStd01OnBeat(bar, beat); break;
-    case PAT_STD_02: patStd02OnBeat(bar, beat); break;
-    case PAT_STD_03: patStd03OnBeat(bar, beat); break;
-    case PAT_BRK_01: patBrk01OnBeat(bar, beat); break;
-    case PAT_BRK_02: patBrk02OnBeat(bar, beat); break;
-    case PAT_BRK_03: patBrk03OnBeat(bar, beat); break;
-    case PAT_DRP_01: patDrp01OnBeat(bar, beat); break;
-    case PAT_DRP_02: patDrp02OnBeat(bar, beat); break;
-    case PAT_DRP_03: patDrp03OnBeat(bar, beat); break;
-    default: break;
-  }
-}
-
-static void patternOnHalfBeat() {
-  switch (activePattern) {
-    case PAT_DRP_01: patDrp01OnHalfBeat(); break;
-    case PAT_DRP_02: patDrp02OnHalfBeat(); break;
-    case PAT_DRP_03: patDrp03OnHalfBeat(); break;
-    default: break;
-  }
-}
-
-// Select next pattern for state (round-robin)
-static void selectPatternForState(ContextState s) {
-  switch (s) {
-    case STANDARD:
-    case BREAK_CANDIDATE:
-      activePattern = STD_PATTERNS[stdPatternIdx];
-      stdPatternIdx = (stdPatternIdx + 1) % 3;
-      break;
-    case BREAK_CONFIRMED:
-      activePattern = BRK_PATTERNS[brkPatternIdx];
-      brkPatternIdx = (brkPatternIdx + 1) % 3;
-      break;
-    case DROP:
-      activePattern = DRP_PATTERNS[drpPatternIdx];
-      drpPatternIdx = (drpPatternIdx + 1) % 3;
-      break;
-    default:
-      activePattern = PAT_STD_01;
-      break;
-  }
-
-  // Reset pattern window
-  patWindowBar = 0;
-  patWindowBeat = 1;
-  patWindowStartBeat = gBeatIndex;
-
-  // Reset pattern-specific state
-  breakFading = false;
-  dropStep = 0;
-  lastHalfBeatUs = micros();
-}
-
-// ---------------- VISUAL MODE MANAGEMENT ----------------
-
-static void onVisualModeEnter(VisualMode m) {
-  if (m == VIS_STD) {
-    // Select STANDARD pattern
-  } else if (m == VIS_BREAK) {
-    breakFading = false;
-  } else if (m == VIS_DROP) {
-    dropStep = 0;
-    lastHalfBeatUs = micros();
-  }
-}
-
-static VisualMode modeForState() {
-  if (debugForced) return VIS_DEBUG;
-  switch (state) {
-    case STANDARD: return VIS_STD;
-    case BREAK_CANDIDATE: return VIS_STD;
-    case BREAK_CONFIRMED: return VIS_BREAK;
-    case DROP: return VIS_DROP;
-    default: return VIS_STD;
-  }
-}
-
-static void refreshVisualMode() {
-  VisualMode m = modeForState();
-  if (m != visMode) {
-    visMode = m;
-    onVisualModeEnter(visMode);
-  }
-}
-
-// Track previous state for pattern switching
-static ContextState prevStateForPattern = STANDARD;
-
-static void visualsOnBeat(bool isBarStart) {
-  VisualMode prevMode = visMode;
-  refreshVisualMode();
-
-  // Check for state change -> select new pattern
-  // CAND continues current STD pattern (just dimmed), no pattern change
-  bool shouldSelectNewPattern = false;
-  if (state != prevStateForPattern) {
-    if (state == BREAK_CONFIRMED || state == DROP) {
-      // Entering BREAK or DROP: select new pattern for that state
-      shouldSelectNewPattern = true;
-    } else if (state == STANDARD && (prevStateForPattern == BREAK_CONFIRMED || prevStateForPattern == DROP)) {
-      // Returning to STD from BREAK or DROP: select new STD pattern
-      shouldSelectNewPattern = true;
-    }
-    // STD->CAND or CAND->STD: no pattern change, continue current pattern
-    prevStateForPattern = state;
-  }
-  if (shouldSelectNewPattern) {
-    selectPatternForState(state);
-    patWindowBar = 0;  // Reset window for new pattern
-    Serial.printf("PATTERN_SELECT pat=%s state=%s bpm=%.1f\n",
-                  patternName(activePattern), ctxName(state), currentBPM());
-  }
-
-  // Update pattern window position
-  // patWindowBar starts at 0, increments at bar start BEFORE use
-  if (isBarStart) {
-    patWindowBar++;
-    // Check if 8-bar window completed
-    if (patWindowBar > PATTERN_LEN_BARS) {
-      selectPatternForState(state);
-      patWindowBar = 1;  // Override internal reset: start at bar 1 of new pattern
-      Serial.printf("PATTERN_SWITCH pat=%s bpm=%.1f\n", patternName(activePattern), currentBPM());
-    }
-    patWindowBeat = 1;
-  } else {
-    patWindowBeat++;
-    if (patWindowBeat > 4) patWindowBeat = 1;  // Safety
-  }
-
-  // Debug mode override
-  if (visMode == VIS_DEBUG) {
-    clearRequests();
-    bool on = ((globalBeatIndex() % 2) == 0);
-    setWing(W_RED, on ? 1.0f : 0.0f);
-    commitRequests();
-    return;
-  }
-
-  // Dispatch to active pattern
-  patternOnBeat(patWindowBar, patWindowBeat);
-}
-
-static void visualsOnHalfBeat() {
-  refreshVisualMode();
-
-  // Only DROP patterns use half-beats
-  if (visMode == VIS_DROP) {
-    patternOnHalfBeat();
-  }
-}
 
 static void visualsRender() {
   // No audio signal ever seen: clock running but no music yet
@@ -967,160 +332,42 @@ static void visualsRender() {
   // FAILURE overlay: time-based blink, independent of MIDI/I2S
   if (sysMode == SYS_FAIL) {
     const uint32_t ms = millis();
-
     static uint32_t lastFailHbMs = 0;
     if ((uint32_t)(ms - lastFailHbMs) >= 4000) {
       lastFailHbMs = ms;
       const uint32_t nowUs = micros();
       const uint32_t clockAgeMs = seenAnyClock ? (uint32_t)((nowUs - lastClockUs) / 1000) : 999999;
-      if (failReason == FAIL_AUDIO_LOST) {
-        Serial.printf("NO_AUDIO bpm=%.1f clockAge_ms=%lu\n", currentBPM(), (unsigned long)clockAgeMs);
-      } else {
-        const uint32_t audioAgeMs = seenAnyAudio ? (uint32_t)((nowUs - lastAudioUs) / 1000) : 999999;
-        Serial.printf("FAIL reason=%u clockAge_ms=%lu audioAge_ms=%lu ctx=%s\n",
-          (unsigned)failReason, (unsigned long)clockAgeMs, (unsigned long)audioAgeMs, ctxName(state));
-      }
+      const uint32_t audioAgeMs = seenAnyAudio ? (uint32_t)((nowUs - lastAudioUs) / 1000) : 999999;
+      Serial.printf("FAIL_ACTIVE bpm=%.1f clockAge_ms=%lu audioAge_ms=%lu ctx=%s\n",
+        currentBPM(), (unsigned long)clockAgeMs, (unsigned long)audioAgeMs, ctxName(state));
     }
-
     const bool on = (ms % 1000) < 150;
     uint8_t req[4] = {0,0,0,0};
-    req[W_RED] = on ? DEBUG_BRIGHT : 0;
-    applyGlobalCap(req);
-    for (int i = 0; i < 4; i++) writeWingDuty((Wing)i, req[i]);
+    req[RED] = on ? 200 : 0;
+    hw_led_all_set(req);
     return;
   }
 
-  refreshVisualMode();
-
-  const uint32_t nowUs = micros();
-
-  // BREAK patterns: smooth crossfade rendering
-  if (visMode == VIS_BREAK) {
-    if (!breakFading) return;
-
-    const uint32_t dt = nowUs - breakFadeStartUs;
-    float t = (breakFadeDurUs == 0) ? 1.0f : (float)dt / (float)breakFadeDurUs;
-    t = clamp01(t);
-
-    // Apply easing for smooth transitions
-    float eased = easeInOut(t);
-
-    clearRequests();
-
-    // BRK-02 (Breathing Anchor) uses single wing with breath envelope
-    if (activePattern == PAT_BRK_02) {
-      // Fade in for first half, fade out for second half
-      float breath;
-      if (t < 0.5f) {
-        breath = easeInOut(t * 2.0f);  // 0→1 over first half
-      } else {
-        breath = easeInOut((1.0f - t) * 2.0f);  // 1→0 over second half
-      }
-      setWing(breakFrom, breath);
-    } else {
-      // BRK-01 and BRK-03: crossfade between two wings
-      setWing(breakFrom, 1.0f - eased);
-      setWing(breakTo, eased);
-    }
-
-    commitRequests();
-
-    if (t >= 1.0f) {
-      breakFading = false;
+  // AUDIO_DEGRADED: patterns still running via MIDI; periodic reminder on serial
+  if (sysAudioDegraded) {
+    static uint32_t lastDegradedLogMs = 0;
+    const uint32_t ms = millis();
+    if ((uint32_t)(ms - lastDegradedLogMs) >= 4000) {
+      lastDegradedLogMs = ms;
+      Serial.printf("AUDIO_DEGRADED_ACTIVE bpm=%.1f pos=%lu.%u\n",
+        currentBPM(), (unsigned long)curBarForEvents, (unsigned)curBeatForEvents);
     }
   }
-  // DROP patterns: half-beat rotation with overlapping transitions
-  else if (visMode == VIS_DROP) {
-    halfBeatUs = lastBeatIntervalUs / 2;
-    if (halfBeatUs < 20000) halfBeatUs = 20000;
 
-    uint32_t dt = nowUs - lastHalfBeatUs;
-    if (dt > (halfBeatUs * 4)) dt = halfBeatUs;
-
-    float phase = (float)dt / (float)halfBeatUs;
-    phase = clamp01(phase);
-
-    clearRequests();
-
-    // Pattern-specific DROP rendering
-    if (activePattern == PAT_DRP_01) {
-      // Impact Chase: half-beat rotation through all wings
-      Wing cur = CW_ORDER[dropStep % 4];
-      Wing nxt = CW_ORDER[(dropStep + 1) % 4];
-
-      float holdEnd = 1.0f - DROP_OVERLAP_FRAC;
-
-      if (phase <= holdEnd) {
-        setWing(cur, 1.0f);
-      } else {
-        float u = (phase - holdEnd) / DROP_OVERLAP_FRAC;
-        u = clamp01(u);
-        setWing(cur, 1.0f - u);
-        setWing(nxt, u);
-      }
-    }
-    else if (activePattern == PAT_DRP_02) {
-      // Alternating Burst Drive: smooth pulse decay between half-beats
-      float pulse = 0.7f + 0.3f * (1.0f - phase);  // Decay from 1.0 to 0.7
-
-      // Apply decay to current state (onBeat/onHalfBeat sets base)
-      if (dropStep == 0) {
-        // Primary axis
-        if (drp02Axis13) {
-          setWing(W_BLUE, pulse);
-          setWing(W_GREEN, pulse);
-        } else {
-          setWing(W_RED, pulse);
-          setWing(W_YELLOW, pulse);
-        }
-      } else {
-        // Alternate axis (lower intensity)
-        float altPulse = 0.4f + 0.2f * (1.0f - phase);
-        if (!drp02Axis13) {
-          setWing(W_BLUE, altPulse);
-          setWing(W_GREEN, altPulse);
-        } else {
-          setWing(W_RED, altPulse);
-          setWing(W_YELLOW, altPulse);
-        }
-      }
-    }
-    else if (activePattern == PAT_DRP_03) {
-      // Expanding Impact Wave: shimmer on multi-wing lighting
-      uint8_t numWings;
-      if (patWindowBar <= 4) {
-        numWings = patWindowBar;
-      } else {
-        numWings = 9 - patWindowBar;
-      }
-
-      float pulse = 0.85f + 0.15f * (1.0f - phase);  // Subtle shimmer
-      for (uint8_t i = 0; i < numWings; i++) {
-        setWing(CW_ORDER[i], pulse);
-      }
-    }
-
-    commitRequests();
-  }
+  pp_render();
 }
+
 
 // ---------------- Forward declarations (reset split) ----------------
 static void resetForHardReset();   // clears baseline
 static void resetForResumeLike();  // keeps baseline
 
 // ---------------- Party Mode helpers ----------------
-static void autoResyncIfRecovered(bool clockPresent, bool audioPresent) {
-  const bool bothPresent = clockPresent && audioPresent;
-  if (!prevBothPresent && bothPresent) {
-    logEvent("AUTO_RESYNC_BOTH_PRESENT");
-    sysMode = SYS_OK;
-    failReason = FAIL_NONE;
-
-    resetForResumeLike(); // keep baseline
-  }
-  prevBothPresent = bothPresent;
-}
-
 static void baselineInit(float rms, float tr, float kVar, float kMean) {
   baseRms = rms; baseTr = tr; baseKVar = kVar; baseKMean = kMean;
   baseInited = true;
@@ -1298,6 +545,7 @@ static void onMonitorWindow(float winRms, float winTr, float winKVar) {
   if (!baselineReady) return;
   if (!baseInited) return;
   if (sysMode == SYS_FAIL) return;
+  if (sysAudioDegraded) return;
 
   // --- STD-only kick-absence persistence (prevents bar-average false CAND) ---
   if (state == STANDARD) {
@@ -1408,6 +656,16 @@ static void onBarFinalized(uint32_t finalizedBarNumber, float rms, float tr, flo
   const float rR    = baseInited ? safeDiv(rms,   baseRms)   : 0.0f;
   const float tR    = baseInited ? safeDiv(tr,    baseTr)    : 0.0f;
   const float kR    = baseInited ? safeDiv(kVar,  baseKVar)  : 0.0f;
+
+  // Audio degraded: no valid I2S data — skip all analysis, hold state at STANDARD
+  if (sysAudioDegraded) {
+    state = STANDARD;
+    last_rR = last_tR = last_kR = 0.0f;
+    last_bfR = last_bfT = last_bfK = 0.0f;
+    last_hasBF = false;
+    last_stateForBar = STANDARD;
+    return;
+  }
 
   baselineMaybeInitAndUpdate(rms, tr, kVar, kMean, rR, tR, kR);
 
@@ -1576,7 +834,29 @@ static void logBeatLine(uint32_t nowUs, bool isBarStart) {
   const uint32_t dtUs = (lastBeatUs == 0) ? 0 : (nowUs - lastBeatUs);
   if (dtUs > 0) {
     const uint32_t candidateUs = (uint32_t)(0.85f * (float)lastBeatIntervalUs + 0.15f * (float)dtUs);
+    const float candBpm = 60000000.0f / (float)candidateUs;
 
+    // D1: range guard — reject smoothed BPM outside [BPM_RANGE_MIN, BPM_RANGE_MAX]
+    bool rejectTick = false;
+    if (candBpm < BPM_RANGE_MIN || candBpm > BPM_RANGE_MAX) {
+      Serial.printf("EVENT BPM_RANGE_REJECT pos=%lu.%u bpm=%.1f (range [%.0f,%.0f])\n",
+                    (unsigned long)curBarForEvents, (unsigned)curBeatForEvents,
+                    candBpm, BPM_RANGE_MIN, BPM_RANGE_MAX);
+      rejectTick = true;
+    }
+    // D2: spike guard — reject single-beat jump > BPM_SPIKE_MAX
+    else if (lastBeatIntervalUs > 0) {
+      const float curBpm = 60000000.0f / (float)lastBeatIntervalUs;
+      const float delta  = fabsf(candBpm - curBpm);
+      if (delta > BPM_SPIKE_MAX) {
+        Serial.printf("EVENT BPM_SPIKE_REJECT pos=%lu.%u candBpm=%.1f curBpm=%.1f delta=%.1f\n",
+                      (unsigned long)curBarForEvents, (unsigned)curBeatForEvents,
+                      candBpm, curBpm, delta);
+        rejectTick = true;
+      }
+    }
+
+    if (!rejectTick) {
     if (clockHoldActive) {
       // Hold active: count toward release in STANDARD or DROP once clock re-stabilises.
       // BREAK/CAND remain fully frozen. The stability gate (within CLOCK_HOLD_RESUME_BPM)
@@ -1630,6 +910,7 @@ static void logBeatLine(uint32_t nowUs, bool isBarStart) {
       // STANDARD / CAND / no hold reference: normal IIR update
       lastBeatIntervalUs = candidateUs;
     }
+    } // if (!rejectTick)
   }
   lastBeatUs = nowUs;
 
@@ -1647,8 +928,11 @@ static void logBeatLine(uint32_t nowUs, bool isBarStart) {
 
   // Compact bar-level format (when DEBUG_BEAT_LOG is off)
   if (isBarStart && !DEBUG_BEAT_LOG) {
-    Serial.printf("bar=%lu state=%s rR=%.2f tR=%.2f kR=%.2f",
-                  (unsigned long)barCount, ctxName(last_stateForBar),
+    Serial.printf("bar=%lu state=%s bpm=%.1f pat=%s rR=%.2f tR=%.2f kR=%.2f",
+                  (unsigned long)barCount,
+                  ctxName(last_stateForBar),
+                  60000000.0f / (float)lastBeatIntervalUs,
+                  pp_patternName(pp_activePattern()),
                   last_rR, last_tR, last_kR);
 
     if (baseInited) {
@@ -1745,6 +1029,9 @@ static void logBeatLine(uint32_t nowUs, bool isBarStart) {
 
 // ---------------- MIDI processing ----------------
 static void resetForHardReset() {
+  sysAudioDegraded   = false;
+  audioDegradedSince = 0;
+
   tickInBeat = 0;
   ticksSinceBeat = 0;
   barCount = 1;
@@ -1792,25 +1079,7 @@ static void resetForHardReset() {
   dropOnsetBarStart = 0;
   dropEndBar = 0;
 
-  debugForced = false;
-  visMode = VIS_STD;
-  activePattern = PAT_STD_01;
-  stdPatternIdx = 1;  // Next switch will get S-2
-  brkPatternIdx = 0;
-  drpPatternIdx = 0;
-  patWindowBar = 0;
-  patWindowBeat = 1;
-  patWindowStartBeat = 0;
-  prevStateForPattern = STANDARD;
-  breakFading = false;
-  brkLastWing = W_BLUE;
-  dropStep = 0;
-  lastHalfBeatUs = micros();
-  std02IsAccent = false;
-  std02RetriggerUs = 0;
-  allOff();
-
-  gBeatIndex = 0;
+  pp_reset();
 }
 
 static void resetForResumeLike() {
@@ -1856,25 +1125,7 @@ static void resetForResumeLike() {
   dropOnsetBarStart = 0;
   dropEndBar = 0;
 
-  debugForced = false;
-  visMode = VIS_STD;
-  activePattern = PAT_STD_01;
-  stdPatternIdx = 1;  // Next switch will get S-2
-  brkPatternIdx = 0;
-  drpPatternIdx = 0;
-  patWindowBar = 0;
-  patWindowBeat = 1;
-  patWindowStartBeat = 0;
-  prevStateForPattern = STANDARD;
-  breakFading = false;
-  brkLastWing = W_BLUE;
-  dropStep = 0;
-  lastHalfBeatUs = micros();
-  std02IsAccent = false;
-  std02RetriggerUs = 0;
-  allOff();
-
-  gBeatIndex = 0;
+  pp_reset();
 }
 
 static void doManualResync() {
@@ -1887,6 +1138,10 @@ static void doManualResync() {
 static void enterFailure(FailReason r) {
   if (sysMode == SYS_FAIL) return;
 
+  const uint32_t nowUs = micros();
+  const uint32_t clockAgeMs = seenAnyClock ? (uint32_t)((nowUs - lastClockUs) / 1000) : 999999;
+  const uint32_t audioAgeMs = seenAnyAudio ? (uint32_t)((nowUs - lastAudioUs) / 1000) : 999999;
+
   sysMode = SYS_FAIL;
   failReason = r;
 
@@ -1898,9 +1153,10 @@ static void enterFailure(FailReason r) {
   breakRecoveryBars = 0;
   candDeepStreak = 0;
 
-  if (r == FAIL_CLOCK_LOST) logEvent("FAIL_CLOCK_LOST");
-  else if (r == FAIL_AUDIO_LOST) logEvent("FAIL_AUDIO_LOST");
-  else logEvent("FAIL");
+  Serial.printf("EVENT FAIL reason=CLOCK_LOST pos=%lu.%u bpm=%.1f ctx=%s clockAge_ms=%lu audioAge_ms=%lu\n",
+    (unsigned long)curBarForEvents, (unsigned)curBeatForEvents,
+    currentBPM(), ctxName(state),
+    (unsigned long)clockAgeMs, (unsigned long)audioAgeMs);
 }
 
 static void enterMusicStop() {
@@ -1908,6 +1164,8 @@ static void enterMusicStop() {
 
   sysMode = SYS_OK;
   failReason = FAIL_NONE;
+  sysAudioDegraded   = false;
+  audioDegradedSince = 0;
 
   midiRunning = false;
 
@@ -1915,8 +1173,9 @@ static void enterMusicStop() {
 
   seenAnyClock = false;
   seenAnyAudio = false;
-  lastClockUs = 0;
-  lastAudioUs = 0;
+  lastClockUs  = 0;
+  lastAudioUs  = 0;
+  noMidiStartMs = millis(); // reset 60s no-MIDI timer so re-connection has a full window
 }
 
 static void clearStopLatches() {
@@ -1929,66 +1188,103 @@ static void clearStopLatches() {
 static void processFailureWatchdog() {
   const uint32_t nowUs = micros();
 
-  const uint32_t clockAgeMs = seenAnyClock ? (uint32_t)((nowUs - lastClockUs) / 1000) : 999999;
-  const uint32_t audioAgeMs = seenAnyAudio ? (uint32_t)((nowUs - lastAudioUs) / 1000) : 999999;
-
-  const bool clockLostNow = seenAnyClock && ((uint32_t)(nowUs - lastClockUs) > CLOCK_LOSS_US);
-  const bool audioLostNow = seenAnyAudio && ((uint32_t)(nowUs - lastAudioUs) > AUDIO_LOSS_US);
-
   const bool clockPresent = seenAnyClock && ((uint32_t)(nowUs - lastClockUs) <= CLOCK_LOSS_US);
   const bool audioPresent = seenAnyAudio && ((uint32_t)(nowUs - lastAudioUs) <= AUDIO_LOSS_US);
 
-  const bool bothPresent = clockPresent && audioPresent;
-  if (!prevBothPresent && bothPresent) {
-    logEvent("AUTO_RESYNC_BOTH_PRESENT");
-    sysMode = SYS_OK;
-    failReason = FAIL_NONE;
-    resetForResumeLike();
+  // --- Recovery from SYS_FAIL ---
+  // SYS_FAIL is only entered on MIDI clock loss. As soon as clock returns,
+  // auto-recover. Audio may still be degraded — handled below.
+  if (sysMode == SYS_FAIL) {
+    if (clockPresent) {
+      const uint32_t clockAgeMs = (uint32_t)((nowUs - lastClockUs) / 1000);
+      Serial.printf("EVENT AUTO_RESYNC pos=%lu.%u clockAge_ms=%lu audio=%s\n",
+        (unsigned long)curBarForEvents, (unsigned)curBeatForEvents,
+        (unsigned long)clockAgeMs, audioPresent ? "OK" : "DEGRADED");
+      sysMode = SYS_OK;
+      failReason = FAIL_NONE;
+      clearStopLatches();
+      resetForResumeLike();
+      // fall through: check degraded state with current signal conditions
+    } else {
+      clearStopLatches();
+      return; // still waiting for MIDI
+    }
   }
-  prevBothPresent = bothPresent;
+
+  // --- Degraded mode: MIDI present but I2S audio absent ---
+  // Patterns continue (STD only); audio analysis is frozen.
+  const bool audioLostNow = seenAnyAudio && ((uint32_t)(nowUs - lastAudioUs) > AUDIO_LOSS_US);
+
+  if (!sysAudioDegraded && audioLostNow) {
+    sysAudioDegraded   = true;
+    audioDegradedSince = nowUs;
+    const uint32_t audioAgeMs = (uint32_t)((nowUs - lastAudioUs) / 1000);
+    Serial.printf("EVENT AUDIO_DEGRADED pos=%lu.%u audioAge_ms=%lu bpm=%.1f ctx=%s\n",
+      (unsigned long)curBarForEvents, (unsigned)curBeatForEvents,
+      (unsigned long)audioAgeMs, currentBPM(), ctxName(state));
+  }
+
+  if (sysAudioDegraded && audioPresent) {
+    const uint32_t degradedMs = (uint32_t)((nowUs - audioDegradedSince) / 1000);
+    Serial.printf("EVENT AUDIO_RECOVERED pos=%lu.%u degraded_ms=%lu\n",
+      (unsigned long)curBarForEvents, (unsigned)curBeatForEvents,
+      (unsigned long)degradedMs);
+    sysAudioDegraded   = false;
+    audioDegradedSince = 0;
+    // Reset baseline for fast re-learning from the restored signal
+    baseInited = false;
+    baseRms = baseTr = baseKVar = baseKMean = 0.0f;
+    baselineReady = false;
+    baselineQualifiedBars = 0;
+  }
+
+  // --- MUSIC_STOP / FAIL_CLOCK_LOST detection ---
+  // Latch clock loss; also latch audio loss for coincidence window (MUSIC_STOP detection).
+  // Audio loss alone never triggers FAIL — it enters degraded mode instead (above).
+  const bool clockLostNow = seenAnyClock && ((uint32_t)(nowUs - lastClockUs) > CLOCK_LOSS_US);
 
   if (clockLostNow && !clockLostLatched) {
     clockLostLatched = true;
-    clockLostAtUs = nowUs;
-    Serial.printf("EVENT CLOCK_LOST_LATCH pos=%lu.%u age_ms=%lu ctx=%s\n",
+    clockLostAtUs    = nowUs;
+    const uint32_t clockAgeMs = (uint32_t)((nowUs - lastClockUs) / 1000);
+    Serial.printf("EVENT CLOCK_LOST_LATCH pos=%lu.%u age_ms=%lu bpm=%.1f ctx=%s\n",
       (unsigned long)curBarForEvents, (unsigned)curBeatForEvents,
-      (unsigned long)clockAgeMs, ctxName(state));
+      (unsigned long)clockAgeMs, currentBPM(), ctxName(state));
   }
 
+  // Also latch audio loss purely for coincidence detection with clock loss
   if (audioLostNow && !audioLostLatched) {
     audioLostLatched = true;
-    audioLostAtUs = nowUs;
-    Serial.printf("EVENT AUDIO_LOST_LATCH pos=%lu.%u age_ms=%lu ctx=%s\n",
-      (unsigned long)curBarForEvents, (unsigned)curBeatForEvents,
-      (unsigned long)audioAgeMs, ctxName(state));
+    audioLostAtUs    = nowUs;
   }
 
-  if (!clockLostLatched && !audioLostLatched) return;
+  if (!clockLostLatched) {
+    // No clock loss pending — clear stale audio latch if present
+    if (audioLostLatched) { audioLostLatched = false; audioLostAtUs = 0; }
+    return;
+  }
 
+  // Clock is latched: check if audio also dropped within the coincidence window
   if (clockLostLatched && audioLostLatched) {
-    const uint32_t diff = (clockLostAtUs > audioLostAtUs) ? (clockLostAtUs - audioLostAtUs)
-                                                          : (audioLostAtUs - clockLostAtUs);
+    const uint32_t diff = (clockLostAtUs > audioLostAtUs)
+                          ? (clockLostAtUs - audioLostAtUs)
+                          : (audioLostAtUs - clockLostAtUs);
     if (diff <= STOP_COINCIDE_US) {
-      enterMusicStop();
+      enterMusicStop();   // both dropped together — music stopped cleanly
       clearStopLatches();
       return;
     }
-
-    if (clockLostAtUs < audioLostAtUs) enterFailure(FAIL_CLOCK_LOST);
-    else                               enterFailure(FAIL_AUDIO_LOST);
+    // Not coincident: clock was lost independently → FAIL
+    enterFailure(FAIL_CLOCK_LOST);
     clearStopLatches();
     return;
   }
 
-  const uint32_t latchedAt = clockLostLatched ? clockLostAtUs : audioLostAtUs;
-  if ((uint32_t)(nowUs - latchedAt) < STOP_COINCIDE_US) {
-    return;
+  // Only clock latched: wait up to STOP_COINCIDE_US to see if audio also drops
+  if ((uint32_t)(nowUs - clockLostAtUs) >= STOP_COINCIDE_US) {
+    enterFailure(FAIL_CLOCK_LOST); // audio didn't drop → pure MIDI loss
+    clearStopLatches();
   }
-
-  if (clockLostLatched) enterFailure(FAIL_CLOCK_LOST);
-  else                  enterFailure(FAIL_AUDIO_LOST);
-
-  clearStopLatches();
 }
 
 static void onMidiBeat() {
@@ -2001,8 +1297,6 @@ static void onMidiBeat() {
 
   curBarForEvents = barCount;
   curBeatForEvents = beatInBar;
-
-  gBeatIndex++;
 
   // DROP timeout exit at bar boundary (fixed DROP_BARS)
   if (isBarStart && state == DROP && dropEndBar > 0 && barCount >= dropEndBar) {
@@ -2019,18 +1313,22 @@ static void onMidiBeat() {
     logTransition(prev, state, "DROP_TIMEOUT_FROM_ONSET");
   }
 
+  // In FAIL state: suppress all audio analysis and visual output driven by beats.
+  if (sysMode == SYS_FAIL) { ticksSinceBeat = 0; return; }
+
   // finalize previous bar at start of current bar (barCount >= 2)
   if (isBarStart && barCount >= 2) {
     finalizeBarNow(nowUs, barCount - 1);
   }
 
-  visualsOnBeat(isBarStart);
+  pp_setContext(state, lastBeatIntervalUs);
+  pp_onBeat(barCount, beatInBar);
   logBeatLine(nowUs, isBarStart);
 
   ticksSinceBeat = 0;
 }
 
-static void onMidiHalfBeat() { visualsOnHalfBeat(); }
+static void onMidiHalfBeat() { if (sysMode != SYS_FAIL) pp_onHalfBeat(); }
 
 static void processMidi() {
   while (MidiSerial.available() > 0) {
@@ -2049,7 +1347,7 @@ static void processMidi() {
         if (barCount == 0) { barCount = 1; beatInBar = 0; }
       }
 
-      if (tickInBeat == 0) { onMidiBeat(); onMidiHalfBeat(); }
+      if (tickInBeat == 0)  { onMidiBeat(); }
       if (tickInBeat == 12) { onMidiHalfBeat(); }
 
       tickInBeat = (uint8_t)((tickInBeat + 1) % 24);
@@ -2062,7 +1360,7 @@ static void processMidi() {
 static void i2sInit() {
   i2s_config_t cfg = {};
   cfg.mode = (i2s_mode_t)(I2S_MODE_SLAVE | I2S_MODE_RX);
-  cfg.sample_rate = SAMPLE_RATE;
+  cfg.sample_rate = I2S_SAMPLE_RATE;
   cfg.bits_per_sample = I2S_BITS_PER_SAMPLE_32BIT;
   cfg.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;
   cfg.communication_format = I2S_COMM_FORMAT_STAND_I2S;
@@ -2072,10 +1370,10 @@ static void i2sInit() {
   cfg.use_apll = false;
 
   i2s_pin_config_t pins = {};
-  pins.bck_io_num = PIN_I2S_BCLK;
-  pins.ws_io_num = PIN_I2S_LRCK;
+  pins.bck_io_num = I2S_PIN_BCLK;
+  pins.ws_io_num = I2S_PIN_LRCK;
   pins.data_out_num = I2S_PIN_NO_CHANGE;
-  pins.data_in_num = PIN_I2S_DATA;
+  pins.data_in_num = I2S_PIN_DATA;
 
   ESP_ERROR_CHECK(i2s_driver_install(I2S_PORT, &cfg, 0, nullptr));
   ESP_ERROR_CHECK(i2s_set_pin(I2S_PORT, &pins));
@@ -2139,70 +1437,65 @@ static void processAudio() {
 }
 
 // ---------------- BUTTONS (RED universal reset) ----------------
-static bool lastRedBtn = true;
+// Red button: short press = MIDI/bar resync (keep baseline); long press >= 3 s = hard reset
+static constexpr uint32_t RED_LONG_PRESS_MS  = 3000;
+static constexpr uint32_t RED_SHORT_MIN_MS   = 20;   // min hold-time to reject PWM ghost clicks
 
 static void processButtons() {
-  bool redNow = (digitalRead(PIN_BTN_RED) != LOW); // true=not pressed
-  if (lastRedBtn == true && redNow == false) {
-    Serial.printf("BTN RED_PRESS pos=%lu.%u sys=%s action=%s\n",
-      (unsigned long)curBarForEvents, (unsigned)curBeatForEvents,
-      (sysMode == SYS_FAIL ? "FAIL" : "OK"),
-      "HARD_RESET(BASELINE_CLEARED)");
+  static uint32_t redHoldAtRelease = 0;
+  static bool     redWasPressed    = false;
+  bool redIsPressed = hw_btn_pressed(RED);
 
+  if (redIsPressed) redHoldAtRelease = hw_btn_held_ms(RED);
+
+  if (redWasPressed && !redIsPressed) {
+    // Release edge - act based on captured hold duration
+    // Clear failure state on any Red action
     if (sysMode == SYS_FAIL) {
       sysMode = SYS_OK;
       failReason = FAIL_NONE;
       logEvent("FAIL_EXIT_BY_RESET");
       clearStopLatches();
     }
-
     seenAnyClock = false;
     seenAnyAudio = false;
     lastClockUs = 0;
     lastAudioUs = 0;
 
-    doManualResync();
+    if (redHoldAtRelease < RED_SHORT_MIN_MS) {
+      // Sub-threshold: ghost click from PWM noise — ignore silently
+      // (hw layer's 50ms ghost filter makes this redundant, kept for documentation)
+      Serial.printf("BTN RED_GHOST holdMs=%lu ignored\n", (unsigned long)redHoldAtRelease);
+    } else if (redHoldAtRelease >= RED_LONG_PRESS_MS) {
+      // Long press: hard reset (clears baseline)
+      Serial.printf("BTN RED_LONG pos=%lu.%u holdMs=%lu action=HARD_RESET(BASELINE_CLEARED)\n",
+                    (unsigned long)curBarForEvents, (unsigned)curBeatForEvents,
+                    (unsigned long)redHoldAtRelease);
+      doManualResync();
+    } else {
+      // Short press: MIDI/bar resync (keeps baseline)
+      Serial.printf("BTN RED_SHORT pos=%lu.%u holdMs=%lu action=MIDI_RESYNC\n",
+                    (unsigned long)curBarForEvents, (unsigned)curBeatForEvents,
+                    (unsigned long)redHoldAtRelease);
+      Serial.printf("EVENT MANUAL_RESYNC pos=%lu.%u\n",
+                    (unsigned long)curBarForEvents, (unsigned)curBeatForEvents);
+      resetForResumeLike();
+    }
   }
-  lastRedBtn = redNow;
+
+  redWasPressed = redIsPressed;
 }
 
-// ---------------- LED PWM INIT ----------------
-static void pwmInit() {
-  // Setup LEDC channels (older ESP32 Arduino API)
-  ledcSetup(LEDC_CH_BLUE,   PWM_FREQ_HZ, PWM_RES_BITS);
-  ledcSetup(LEDC_CH_RED,    PWM_FREQ_HZ, PWM_RES_BITS);
-  ledcSetup(LEDC_CH_GREEN,  PWM_FREQ_HZ, PWM_RES_BITS);
-  ledcSetup(LEDC_CH_YELLOW, PWM_FREQ_HZ, PWM_RES_BITS);
+// ---------------- MODE INTERFACE ----------------
+void party_init() {
+  Serial.println("[PARTY] Entered Party Mode.");
 
-  // Attach pins to channels
-  ledcAttachPin(PIN_LED_BLUE,   LEDC_CH_BLUE);
-  ledcAttachPin(PIN_LED_RED,    LEDC_CH_RED);
-  ledcAttachPin(PIN_LED_GREEN,  LEDC_CH_GREEN);
-  ledcAttachPin(PIN_LED_YELLOW, LEDC_CH_YELLOW);
+  // Party mode splash: 2× all-wing pulse
+  uint8_t on[4] = {180, 180, 180, 180};
+  uint8_t off4[4] = {0, 0, 0, 0};
+  for (int f = 0; f < 2; f++) { hw_led_all_set(on); delay(150); hw_led_all_set(off4); delay(100); }
 
-  allOff();
-}
-
-// ---------------- ARDUINO ----------------
-void setup() {
-  Serial.begin(115200);
-  delay(200);
-
-  Serial.println("\nShimon – Party Mode + MIDI Clock (Debug v8.1) + Visuals v1 + Failure/MusicStop\n");
-  Serial.printf("MEM baseKVar=0x%08X wingReq[0]=0x%08X [1]=0x%08X [2]=0x%08X [3]=0x%08X\n",
-                (uint32_t)&baseKVar,
-                (uint32_t)&wingRequest[0], (uint32_t)&wingRequest[1],
-                (uint32_t)&wingRequest[2], (uint32_t)&wingRequest[3]);
-
-  pinMode(PIN_BTN_BLUE,   INPUT_PULLUP);
-  pinMode(PIN_BTN_RED,    INPUT_PULLUP);
-  pinMode(PIN_BTN_GREEN,  INPUT_PULLUP);
-  pinMode(PIN_BTN_YELLOW, INPUT_PULLUP);
-  lastRedBtn = (digitalRead(PIN_BTN_RED) != LOW);
-
-  pwmInit();
-
-  MidiSerial.begin(31250, SERIAL_8N1, 34, -1);
+  MidiSerial.begin(MIDI_BAUD_RATE, SERIAL_8N1, MIDI_PIN_RX, -1);
 
   i2sInit();
   resetBarAcc();
@@ -2210,16 +1503,55 @@ void setup() {
 
   curBarForEvents = 0;
   curBeatForEvents = 0;
+  noMidiStartMs = millis();
 
-  Serial.println("Ready. Baseline learns only on qualified STD bars; transitions only after BASELINE_READY.");
-  Serial.println("Policy v8.1: DROP=Return-Impact; sanity=post-DROP kick verification (window-level); cancel returns to BREAK.");
+  Serial.printf("[PARTY] MIDI: listening on pin %d at %d bps\n", MIDI_PIN_RX, MIDI_BAUD_RATE);
+  Serial.println("[PARTY] I2S: initialized.");
+  Serial.printf("[PARTY] Visual patterns: %d loaded.\n", PAT_COUNT);
+  Serial.println("[PARTY] Waiting for MIDI clock...");
 }
 
-void loop() {
-  processMidi();
+void party_tick() {
+  processMidi(); // always runs — detects first MIDI tick and sets seenAnyClock
+
+  if (!seenAnyClock) {
+    // Waiting for MIDI clock: flash GREEN slowly (500ms on/off)
+    const uint32_t ms = millis();
+    hw_led_duty(GREEN, ((ms / 500) & 1) ? 180 : 0);
+
+    // No MIDI for 60s → return to mode selection
+    if (ms - noMidiStartMs >= 60000UL) {
+      Serial.println("[PARTY] No MIDI detected for 60s — returning to mode selection.");
+      party_stop();
+      delay(200);
+      ESP.restart();
+    }
+    return;
+  }
+
   processAudio();
   processFailureWatchdog();
   processButtons();
   visualsRender();
   delay(1);
+}
+
+void party_stop() {
+  hw_led_all_off();                          // zero all LED duties immediately
+  resetForHardReset();               // reset FSM, baselines, accumulators, visuals
+  i2s_driver_uninstall(I2S_PORT);   // free DMA buffers
+  MidiSerial.end();                  // release UART1
+
+  // Reset failure-tracking state not covered by resetForHardReset()
+  midiRunning        = false;
+  sysMode            = SYS_OK;
+  failReason         = FAIL_NONE;
+  sysAudioDegraded   = false;
+  audioDegradedSince = 0;
+  seenAnyClock       = false;
+  seenAnyAudio       = false;
+  clockLostLatched   = false;
+  audioLostLatched   = false;
+
+  Serial.println("[PARTY] Mode stopped.");
 }

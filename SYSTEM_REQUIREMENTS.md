@@ -7,6 +7,8 @@ This document defines system-level requirements that apply consistently across a
 
 Hardware interfaces and electrical constraints are defined in the frozen `hardware-baseline.md`.
 
+> **On `party-only`:** `PARTY_ONLY_REQUIREMENTS.md` takes precedence. Game documents referenced below exist only on `game-only`; this file is trimmed to party-relevant content in P7.
+>
 > **Single-purpose builds (Dec 2026):** the unified build is split into two branches — `game-only` (Variant G board) and `party-only` (Variant P board) — that share one hardware layer (§14). Each has its own build document that overrides this one: `GAME_ONLY_REQUIREMENTS.md` and `PARTY_ONLY_REQUIREMENTS.md` (on `party-only`).
 >
 > **`game-only` branch overrides** (renamed from `event/midburn-oct-2026`, Dec 2026) — this document describes the full build (Game + Party + Diagnostic). On the game-only build, `GAME_ONLY_REQUIREMENTS.md` takes precedence for:

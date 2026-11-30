@@ -5,17 +5,14 @@ Inspired by the classic *Simon* game, reimagined as a large, responsive butterfl
 
 ---
 
-## 🎮 Concept
+## 🎛️ Party-Only Build (branch `party-only`)
 
-**Shimon** transforms the timeless color–sequence memory game into a multi-sensory art experience.  
-Players interact with a 3.6 m–wide butterfly sculpture whose four wings glow with vivid LED colors — red, blue, green, and yellow.
+This branch is the **party** firmware for the Shimon butterfly: during DJ sets the four wings play beat-synchronous light patterns that follow the music.
+The Simon Says game lives on the sibling branch **`game-only`**; both share one hardware layer (`SYSTEM_REQUIREMENTS.md §14`).
 
-When idle, Shimon sparkles gently and occasionally “invites” players with voice prompts.  
-Once a button is pressed, the butterfly begins a *confuser* memory challenge —  
-the lights and spoken color names intentionally mismatch, testing perception and memory.
-
-Players must replicate the true color sequence using four illuminated buttons.  
-Each correct round extends the sequence and speeds up the playback; a wrong press triggers a playful *Game Over*.
+- **Timing:** MIDI clock from the Focusrite Scarlett 16i16 or the Pioneer DJM-900NXS2 (DIN MIDI IN)
+- **Musical context:** S/PDIF from the mixer / sound card → I2S → ESP32 audio analysis (STANDARD / BREAK / DROP)
+- **Visuals:** 12 patterns (6 standard, 3 break, 3 drop), switched every 8 bars, power-capped across the four wings
 
 ---
 
@@ -23,109 +20,47 @@ Each correct round extends the sequence and speeds up the playback; a wrong pres
 
 | Subsystem | Description |
 |------------|--------------|
-| **Controller** | ESP32 DevKitC-V4 (Arduino framework, 5 V / 3.3 V logic) |
-| **Audio** | DFPlayer Mini MP3 module + VISATON K50WP waterproof 8 Ω speaker |
-| **Lighting** | Four 5 V COB LED strips (Red, Blue, Green, Yellow), driven by IRLZ44N MOSFETs |
-| **Input** | Four illuminated arcade buttons, each color-matched to its LED wing |
-| **Power** | Mean Well LRS-100-5 PSU (5 V / 18 A) with fuse, TVS, Schottky, and PTC protection |
-| **Enclosure** | IP65 polycarbonate box mounted behind the butterfly’s central column |
-| **Framework** | [PlatformIO](https://platformio.org/) + Arduino core for ESP32 |
-| **Board** | `board = esp32dev` (compatible with ESP32-DevKitC-V4) |
+| **Controller** | ESP32-WROOM-32E DevKitC (USB-C, Arduino framework) |
+| **Audio in** | SPDIF (coax) → I2S converter, ESP32 I2S slave (48 kHz, 24-bit) |
+| **Timing in** | DIN MIDI IN via 6N138 optocoupler → UART1 (31250 bps) |
+| **Lighting** | Four 12 V COB LED strips, IRF540N MOSFET module, 12.5 kHz PWM |
+| **Input** | Four illuminated arcade buttons (LEDs mirror the strips in hardware) |
+| **Framework** | [PlatformIO](https://platformio.org/) + Arduino core for ESP32 (`board = esp32dev`) |
+
+Full hardware truth: `hardware-baseline.md` (Variant P board).
 
 ---
 
 ## 🧠 Firmware Architecture
 
-The firmware implements a **non-blocking finite state machine (FSM)** controlling lighting, sound, and input logic.
+- **Boot:** auto-start Party Mode; hold Yellow at power-on for the mode menu; hold Yellow 3 s to exit any mode
+- **Party Mode:** MIDI clock drives beats → context state machine (from I2S features) → pattern engine
+- **Signal loss:** no MIDI → waiting / fail indicator with auto-recovery; no audio → degraded beat-only patterns
+- **Buttons:** Red short = resync, Red long (3 s) = hard reset
 
-**Main states:**
-```
-IDLE → INSTRUCTIONS → AWAIT_START
-SEQ_DISPLAY_INIT → SEQ_DISPLAY → SEQ_INPUT
-GAME_OVER → IDLE
-```
-
-**Key features:**
-- **Multiple audio variations** for \"My Turn\", \"Your Turn\", and positive feedback (5 variations each).
-- **Anti-repetition system** prevents playing the same audio variation consecutively.
-- **Four difficulty levels** (Novice, Intermediate, Advanced, Pro) with unique gameplay mechanics.
-- **Confuser mode** (Advanced/Green difficulty only) mismatches spoken vs. shown colors.
-- Adjustable timing: `CUE_ON_MS`, `CUE_GAP_MS`, `INPUT_TIMEOUT_MS`.
-- PWM-driven LED channels (4 × 4 kHz).
-- UART1 connection to DFPlayer (`TX = 17`, `RX = 16`).
-- Debounced button inputs with internal pull-ups (`GPIO 13 – 21 – 14 – 33`).
-- Illuminated arcade buttons with LED feedback on separate pins.
+Requirements: `PARTY_ONLY_REQUIREMENTS.md` (build) and `PARTY_MODE_REQUIREMENTS.md` (detection + patterns).
 
 ---
 
-## 🧰 Hardware Pin Mapping
+## 🧰 Hardware Pin Mapping (`include/board.h`)
 
 | Function | GPIO | Notes |
 |-----------|------|-------|
-| **LED – Blue**   | 23 | PWM (right header) |
-| **LED – Red**    | 19 | PWM (right header) |
-| **LED – Green**  | 18 | PWM (right header) |
-| **LED – Yellow** | 5  | PWM (right header) |
-| **Button – Blue (Input)**  | 21 | INPUT_PULLUP |
-| **Button – Red (Input)**   | 13 | INPUT_PULLUP |
-| **Button – Green (Input)** | 14 | INPUT_PULLUP |
-| **Button – Yellow (Input)**| 27 | INPUT_PULLUP |
-| **Button – Blue (LED)**  | 25 | Feedback LED (+ via 220–470 Ω) |
-| **Button – Red (LED)**   | 26 | Feedback LED (+ via 220–470 Ω) |
-| **Button – Green (LED)** | 32 | Feedback LED (+ via 220–470 Ω) |
-| **Button – Yellow (LED)**| 33 | Feedback LED (+ via 220–470 Ω) |
-| **DFPlayer RX/TX** | 16 / 17 | UART2 (TX2 → DF RX via 1 kΩ resistor) |
+| **LED – Blue / Red / Green / Yellow** | 23 / 19 / 18 / 5 | MOSFET gates, PWM |
+| **Button – Blue / Red / Green / Yellow** | 26 / 13 / 14 / 27 | INPUT_PULLUP + RC filter |
+| **I2S BCLK / LRCK / DATA** | 33 / 25 / 32 | SPDIF→I2S converter (slave) |
+| **MIDI RX** | 34 | UART1, external 10 kΩ pull-up |
+| **Service LED** | 2 | Onboard |
 
-### Power & Protection Notes
-- PSU powers LED strips through main fuse → +WAGO → LED + lines.  
-- ESP32 logic powered via USB (5 V pin → logic rail).  
-- Both breadboards share common ground (GND WAGO).  
-- TVS diode (SA5.0A) across PSU +/– after fuse.  
-- Add **PTC fuses** per LED + channel after successful basic tests.
----
-
-## 🔊 Audio Assets
-
-Place the following MP3 files on the DFPlayer’s SD card:
-
-| Path | Purpose |
-|------|----------|
-| /mp3/0001.mp3 | Invitation 1 to Play (Idle) |
-| /mp3/0002.mp3 | Invitation 2 to Play |
-| /mp3/0003.mp3 | Invitation 3 to Play |
-| /mp3/0004.mp3 | Invitation 4 to Play |
-| /mp3/0005.mp3 | Invitation 5 to Play |
-| /mp3/0007.mp3 | ~~Announcement: \"My Turn\"~~ *(Legacy - replaced by variations)* |
-| /mp3/0008.mp3 | ~~Announcement: \"Your Turn\"~~ *(Legacy - replaced by variations)* |
-| /mp3/0011.mp3 | Game Instructions (General) |
-| /mp3/0012.mp3 | Game Instructions (Blue theme) |
-| /mp3/0013.mp3 | Game Instructions (Red theme) |
-| /mp3/0014.mp3 | Game Instructions (Green theme) |
-| /mp3/0015.mp3 | Game Instructions (Yellow theme) |
-| /mp3/0041.mp3 | ~~Positive Feedback / Level Complete~~ *(Legacy - replaced by variations)* |
-| /mp3/0051.mp3 | Wrong Button Press |
-| /mp3/0052.mp3 | Game Over |
-| /mp3/0053.mp3 | Timeout Notification |
-| **Audio Variations** | **Multiple versions to reduce repetition** |
-| /mp3/0021-0025.mp3 | \"My Turn\" variations (5 files): \"My turn!\", \"Watch carefully!\", etc. |
-| /mp3/0031-0035.mp3 | \"Your Turn\" variations (5 files): \"Your turn!\", \"Now you try!\", etc. |
-| /mp3/0041-0045.mp3 | Positive feedback variations (5 files): \"Great job!\", \"Perfect!\", etc. |
-| **Color Audio** | **Direct mp3 files** |
-| /mp3/0061.mp3  | Color: Blue |
-| /mp3/0062.mp3  | Color: Red |
-| /mp3/0063.mp3  | Color: Green |
-| /mp3/0064.mp3  | Color: Yellow |
-| /mp3/0071.mp3  | New high score celebration |
 ---
 
 ## 🛠️ Development
-
-Build and flash with **PlatformIO** (hardware only — the Wokwi simulation build was removed in Oct 2026):
 
 ```bash
 pio run -e hardware -t upload      # COM3
 pio run -e hardware-com6 -t upload # COM6
 pio device monitor -e hardware
+pio run -e pattern_test -t upload  # single pattern at 120 BPM (PATTERN_TEST=N in platformio.ini)
 ```
 
 ---
@@ -133,11 +68,12 @@ pio device monitor -e hardware
 ## 🧾 Bill of Materials (Highlights)
 
 - ESP32-DevKitC-V4 (Digi-Key # 1965-ESP32-DEVKITC-32E-ND)  
-- DFPlayer Mini (DFR0299)  
-- VISATON K50WP Speaker  
-- Mean Well LRS-100-5 PSU  
-- IRLZ44N MOSFET × 4 (+ heatsinks)  
-- KXZM COB LED strips (5 V IP65)  
+- SPDIF → I2S converter  
+- DIN MIDI input + 6N138 optocoupler  
+- DORMIDI USB MIDI host box (DJM-900NXS2 USB MIDI → DIN)  
+- 12 V / 100 W LED PSU + 12 V → 5 V buck converter  
+- 4-channel IRF540N MOSFET module  
+- 12 V COB LED strips (2 m per wing)  
 - 4 × Illuminated arcade buttons  
 - WAGO connectors / IDEC terminal blocks  
 - PTC fuses and Schottky diodes  
@@ -154,7 +90,6 @@ pio device monitor -e hardware
   - Yellow – top-right  
   - Red – bottom-left  
   - Blue – bottom-right  
-- **Speaker:** Center-front mount  
 - **Electronics:** Rear-mounted IP65 enclosure, 1.2 m above base  
 
 ---

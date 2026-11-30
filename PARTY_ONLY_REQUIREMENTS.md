@@ -2,7 +2,7 @@
 
 **Branch:** `party-only`
 **Sibling build:** `game-only` (Variant G board) — shares the hardware layer, see `SYSTEM_REQUIREMENTS.md §14`
-**Status:** Planned (Dec 2026) — requirements written before implementation
+**Status:** In progress (Dec 2026) — P1–P2 done; see §8
 **Scope:** Party-only build for the Variant P board (SPDIF→I2S + DIN MIDI, no DFPlayer). Game Mode removed. Infrastructure (boot, mode menu, passive mode, exit gesture, debounce) taken from the game-only build; Party Mode taken from the unified build.
 
 This document covers requirements specific to the party-only build. For musical detection, the state machine and the pattern catalog see `PARTY_MODE_REQUIREMENTS.md`. For electrical constraints and the Variant P board see `hardware-baseline.md` (§1.1, §9, §10).
@@ -53,7 +53,7 @@ Same as the game-only build (`sys.cpp`), with Party Mode as the default:
 | Cold start / brownout / any restart | Stuck-button check → auto-boot to Party Mode |
 | Yellow held at boot | Mode Selection |
 
-Serial: `=== Shimon Party v<SHIMON_VERSION> ===`, `[BOOT] Reset reason=N ...`, `[BOOT] Auto-start: Party Mode.`
+Serial: `=== Shimon Party v<SHIMON_VERSION> ===`, `[BOOT] Reset reason=N ...`, `[BOOT] Auto-start: Party Mode.`, `[PARTY] Entered Party Mode.` … `[BOOT] Ready.`
 
 ### 2.3 Mode Selection
 
@@ -61,10 +61,10 @@ Serial: `=== Shimon Party v<SHIMON_VERSION> ===`, `[BOOT] Reset reason=N ...`, `
 |--------|------|
 | Blue | Party Mode |
 | Red | Diagnostic Mode |
-| Green | *Reserved* — no action until OI-2 is decided (logs `[MODE] Green: not assigned`, menu stays open) |
+| Green | *Reserved* — no action until OI-2 is decided (logs `[MODE] Green: not available yet`, menu stays open) |
 | Yellow | Stress Test Mode |
 
-Menu rotation, confirm animation and Yellow 3 s behavior are the shared `sys_mode_select()` (`SYSTEM_REQUIREMENTS.md §14.3`).
+Menu rotation, confirm animation and Yellow 3 s behavior are the shared `sys_mode_select()` (`SYSTEM_REQUIREMENTS.md §14.3`). A mode not implemented yet is passed as not available: pressing it logs `[MODE] <name>: not available yet` and the menu stays open.
 
 ### 2.4 Party Mode Entry and Signal Loss
 
@@ -203,12 +203,12 @@ src/mode_stress.cpp/.h           new (§5)
 | Step | Where | Work | Status |
 |------|-------|------|--------|
 | P1 | `game-only` | Shared layer refactor (`GAME_ONLY_REQUIREMENTS.md §6.10`), hardware-tested on the game board; create `hw/common`; merge `game-only` into `party-only` | Done (`b2b50b1`, Dec 2026) — game-board hardware test pending |
-| P2 | `party-only` | Remove game code/docs/`mp3/`; port party files from `3d79383` unchanged; `platformio.ini` envs (§6); builds | Pending |
-| P3 | `party-only` | `main.cpp`: auto-boot to Party, mode menu (§2.3), Yellow exit, Passive Mode; waiting-state change (§2.4) | Pending |
-| P4 | `party-only` | Diagnostic (§4) and Stress Test (§5) | Pending |
+| P2 | `party-only` | Remove game code/docs/`mp3/`; port party files from `3d79383` unchanged; `platformio.ini` envs (§6); `main.cpp` (auto-boot to Party, mode menu §2.3 with Red/Yellow not available yet, Yellow exit, Passive Mode); `CLAUDE.md` + `README.md` rewritten for the party build; builds | Done (Dec 2026) — flash 24.1%, RAM 7.4%; `pattern_test` builds |
+| P3 | `party-only` | Party Mode waiting-state change (§2.4): wait indefinitely for MIDI (no 60 s restart), `[PARTY] Waiting for MIDI clock` log every 60 s; same after MUSIC_STOP | Pending (after Diagnostic) |
+| P4 | `party-only` | Diagnostic (§4) — **done before P3** for board bring-up; Stress Test (§5) | Pending |
 | P5 | Variant P board | Bring-up: buttons/LEDs, MIDI from Scarlett and DJM, I2S from both, full party session, stress run | Pending |
 | P6 | `party-only` | Split `mode_party.cpp` → `party_midi.cpp` / `party_audio.cpp` / `party_context.cpp`; move tunables into `shimon.h`. No behavior change | Pending |
-| P7 | `party-only` | Docs: rewrite `CLAUDE.md` for the party build; trim `SYSTEM_REQUIREMENTS.md` to party-relevant content | Pending |
+| P7 | `party-only` | Docs: trim `SYSTEM_REQUIREMENTS.md` to party-relevant content (`CLAUDE.md` rewrite moved into P2) | Pending |
 
 ---
 
@@ -219,4 +219,4 @@ src/mode_stress.cpp/.h           new (§5)
 | `PARTY_MODE_REQUIREMENTS.md` | Detection, state machine, patterns, power budgeting |
 | `SYSTEM_REQUIREMENTS.md` | Shared behaviors; §14 branch structure and shared hardware layer |
 | `hardware-baseline.md` | Variant P board (§1.1), SPDIF→I2S (§9), MIDI input and sources (§10) |
-| `CLAUDE.md` | Developer guide (rewritten for this build in P7) |
+| `CLAUDE.md` | Developer guide for the party build |
