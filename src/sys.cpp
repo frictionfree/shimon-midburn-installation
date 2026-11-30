@@ -80,7 +80,8 @@ static void selConfirmAnimation() {
   hw_led_all_off();
 }
 
-Color sys_mode_select(const char* const names[4], const char* const hints[4]) {
+Color sys_mode_select(const char* const names[4], const char* const hints[4],
+                      const bool available[4]) {
   static const char* const BTN_LABEL[4] = {"BLUE  ", "RED   ", "GREEN ", "YELLOW"};
   Serial.println("\n=== MODE SELECTION ===");
   for (int i = 0; i < 4; i++) {
@@ -109,6 +110,10 @@ Color sys_mode_select(const char* const names[4], const char* const hints[4]) {
     }
     Color pressed;
     if (hw_btn_any_edge(&pressed)) {
+      if (available && !available[pressed]) {
+        Serial.printf("[MODE] %s: not available yet\n", names[pressed]);
+        continue;
+      }
       hw_led_all_off();
       Serial.printf("[MODE] %s selected.\n", names[pressed]);
       selConfirmAnimation();

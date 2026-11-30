@@ -590,6 +590,7 @@ These files must be **byte-identical** on `game-only` and `party-only`:
 | `include/hw.h` + `src/hw.cpp` | HAL: `Color` enum, LED PWM, global duty cap, button debounce (§7) |
 | `include/sys.h` + `src/sys.cpp` | System services (§14.3) |
 | `hardware-baseline.md` | Hardware truth for both board variants |
+| `SYSTEM_REQUIREMENTS.md` §14 | This section (the rest of the file is per build) |
 
 Build-specific: `include/shimon.h` (`#include "board.h"` + `SHIMON_VERSION` + that build's tuning), `src/main.cpp` (mode list + dispatch), all `mode_*` files, the build document, `CLAUDE.md`, `platformio.ini`.
 
@@ -608,7 +609,7 @@ Moved out of `main.cpp` so both builds get identical boot/health behavior. Build
 | `sys_boot()` | Reset-reason log; clears passive retry counter on cold start / brownout |
 | `sys_boot_yellow_held()` | Yellow held at boot → wait for release → `true` (enter Mode Selection) |
 | `sys_boot_stuck_button()` | Any button held > `STUCK_BUTTON_MS` → Passive Mode, returns `true` |
-| `sys_mode_select(names[4], hints[4])` | Mode Selection menu (1 s rotation, confirm animation, Yellow 3 s → restart); mode names + menu hints supplied by the build; returns the pressed `Color` |
+| `sys_mode_select(names[4], hints[4], available[4] = nullptr)` | Mode Selection menu (1 s rotation, confirm animation, Yellow 3 s → restart); mode names + menu hints supplied by the build; a button marked not available logs `[MODE] <name>: not available yet` and the menu stays open; returns the pressed `Color` |
 | `sys_enter_passive(reason)` / `sys_is_passive()` / `sys_passive_tick()` | Passive Mode: RED breathing, auto-restart every 5 min (max 3), Yellow 3 s exit |
 | `sys_yellow_exit()` | `true` when Yellow held ≥ `YELLOW_EXIT_HOLD_MS` (caller stops its mode, then `ESP.restart()`) |
 | `sys_uptime_tick(modeName)` | `[SYS] Uptime` log every 5 min |

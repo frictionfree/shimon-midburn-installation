@@ -15,8 +15,10 @@ bool sys_boot_stuck_button();          // any button held > STUCK_BUTTON_MS → 
 
 // ---- Mode selection (blocking) ----
 // names: mode name per button {BLUE, RED, GREEN, YELLOW}; hints: extra menu text ("" for none).
+// available (optional): false = button has no mode yet → logs "not available yet", menu stays open.
 // Returns the pressed button. Yellow held 3 s restarts to the default mode.
-Color sys_mode_select(const char* const names[4], const char* const hints[4]);
+Color sys_mode_select(const char* const names[4], const char* const hints[4],
+                      const bool available[4] = nullptr);
 
 // ---- Passive mode ----
 void sys_enter_passive(const char* reason);
