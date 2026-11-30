@@ -5,7 +5,7 @@
 
 This document defines requirements specific to Game Mode operation. System-level requirements (mode selection, boot sequence, failure handling) are defined in `SYSTEM_REQUIREMENTS.md`. Hardware constraints are defined in `hardware-baseline.md`.
 
-> **Event branch (`event/midburn-oct-2026`):** Boot, mode selection, exit gesture, passive mode, debounce values and pending game changes for the game-only build are defined in `GAME_ONLY_REQUIREMENTS.md`, which takes precedence over this document and `SYSTEM_REQUIREMENTS.md` where they differ.
+> **`game-only` branch** (renamed from `event/midburn-oct-2026`, Dec 2026)**:** Boot, mode selection, exit gesture, passive mode, debounce values and pending game changes for the game-only build are defined in `GAME_ONLY_REQUIREMENTS.md`, which takes precedence over this document and `SYSTEM_REQUIREMENTS.md` where they differ.
 
 ---
 

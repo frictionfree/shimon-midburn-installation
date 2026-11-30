@@ -5,6 +5,8 @@
 
 This baseline is considered **frozen**. Future work must be additive and must not modify this document unless physical wiring or components change.
 
+**Shared document:** this file is identical on the `game-only` and `party-only` branches (it is one of the shared hardware files — see `SYSTEM_REQUIREMENTS.md §14`). Sections are marked **[Common]**, **[Variant G]** or **[Variant P]**; see §1.1.
+
 ---
 
 ## 1. System Overview
@@ -14,6 +16,26 @@ Shimon is an ESP32‑based interactive light‑and‑sound installation consisti
 - A 60 mm illuminated arcade button
 
 Audio feedback for interactive/game mode is provided by a DFPlayer Mini MP3 module and an external stereo amplifier. The system is designed for silent operation, electrical robustness, and unattended runtime.
+
+### 1.1 Board Variants (Dec 2026)
+
+Since the build was split into single-purpose firmware, two controller-board variants exist. Both keep the **same ESP32 pin map** (no GPIO is ever reassigned between variants), the same LED strips, MOSFET module, arcade buttons and button-LED wiring.
+
+| | **Variant G — Game board** | **Variant P — Party board** |
+|---|---|---|
+| Firmware branch | `game-only` | `party-only` |
+| Audio out | DFPlayer Mini + TRS → amplifier (§6) | — (not fitted) |
+| Audio in | — (not fitted) | SPDIF (coax) → I2S converter (§9) |
+| Timing in | — (not fitted) | DIN MIDI IN via 6N138 optocoupler (§10) |
+| Status | As built, field-validated Oct 2026 | **In build** — I2S/MIDI path re-validated on this board during bring-up |
+
+| Section | Applies to |
+|---|---|
+| §1–§5, §7, §8, §11.1–§11.3, §12 | **[Common]** |
+| §6 DFPlayer, §11.4 amplifier noise | **[Variant G]** |
+| §9 SPDIF → I2S, §10 MIDI clock input | **[Variant P]** |
+
+Pins of parts not fitted on a variant stay reserved and are left unconnected (DFPlayer GPIO16/17 on Variant P; I2S GPIO33/25/32 and MIDI GPIO34 on Variant G).
 
 ---
 
@@ -30,7 +52,8 @@ The controller was replaced with a USB‑C variant (Guchia ESP32‑WROOM‑32E, 
 - **Schematic:** USB VBUS → diode **D1** → internal 5 V net; **5 V header pin → diode D2** → internal 5 V net (diode‑OR). An unpopulated 0402 pad marked **"IN‑OUT"** sits across D2.
 - **Consequence 1 — USB does not power the 5 V rail.** On USB alone the 5 V header pin measures < 1 V (3.3 V rail is fine). The DFPlayer, fed from the system 5 V rail, is unpowered → firmware reports `DFPlayer init failed` → Passive Mode (red breathing). The old board passed USB 5 V out to the header pin.
 - **Consequence 2 — USB + system 5 V together is safe.** Neither source can back‑feed the other, so the old rule "disconnect system 5 V while USB is plugged in" is **no longer needed** with this board.
-- **Power‑up order:** the ESP32 must boot with the system 5 V already on, otherwise DFPlayer init fails at boot and the box stays in Passive Mode (auto‑retry after 5 min). Turn on system power **first**, then plug in USB — or press **EN** after power‑on. Opening the serial monitor or uploading also resets the board.
+- **Variant P:** there is no DFPlayer, but the same rule holds for anything fed from system 5 V (MOSFET module logic, SPDIF→I2S converter if 5 V‑powered) — USB alone does not power it.
+- **Power‑up order (Variant G):** the ESP32 must boot with the system 5 V already on, otherwise DFPlayer init fails at boot and the box stays in Passive Mode (auto‑retry after 5 min). Turn on system power **first**, then plug in USB — or press **EN** after power‑on. Opening the serial monitor or uploading also resets the board.
 - **Do not bridge the "IN‑OUT" pad** — it would bypass D2, connect USB VBUS straight to the 5 V rail and reintroduce the back‑feed risk.
 - **Serial port:** CH340 driver; the COM port number may differ from the old board's.
 
@@ -51,7 +74,8 @@ The controller was replaced with a USB‑C variant (Guchia ESP32‑WROOM‑32E, 
   - Button LED anodes
   - Buck converter input
 - **+5 V** distributed from ESP32 5 V rail via WAGO to:
-  - DFPlayer Mini
+  - DFPlayer Mini *(Variant G)*
+  - SPDIF → I2S converter *(Variant P — confirm module supply voltage at bring-up)*
   - MOSFET module logic input
 - **Common Ground:**
   - ESP32, DFPlayer, MOSFET logic, button logic, and LED PSU grounds are tied together
@@ -133,7 +157,7 @@ This behavior has been implemented and tested in hardware.
 
 ---
 
-## 6. DFPlayer Mini Audio Subsystem
+## 6. DFPlayer Mini Audio Subsystem [Variant G]
 
 ### 6.1 Power & Decoupling
 
@@ -193,7 +217,7 @@ This behavior has been implemented and tested in hardware.
 
 ---
 
-## 9. Audio Input: SPDIF → I2S
+## 9. Audio Input: SPDIF → I2S [Variant P]
 
 ### Primary Musical Analysis Source
 
@@ -201,8 +225,10 @@ Party Mode relies on digital audio analysis via I2S as the primary source for de
 
 ### Hardware Path (Validated & In Use)
 
+Source: either the Focusrite Scarlett 16i16 S/PDIF coax output or the Pioneer DJM-900NXS2 digital (coax) output — one connected at a time.
+
 ```
-Mixer SPDIF (coax) output
+Mixer / sound card SPDIF (coax) output
     ↓
 SPDIF → I2S converter
     ↓
@@ -252,7 +278,7 @@ DSP behavior, beat detection, musical timing, or audio-synchronized visuals are 
 
 ---
 
-## 10. MIDI Clock Input
+## 10. MIDI Clock Input [Variant P]
 
 ### Timing Authority
 
@@ -268,6 +294,17 @@ DSP behavior, beat detection, musical timing, or audio-synchronized visuals are 
 - Mixer USB-MIDI output
 - External USB MIDI Host
 - ESP32 UART RX (GPIO 34)
+
+### MIDI Clock Sources (Variant P)
+
+The party board has a **single DIN MIDI IN**. Either source is plugged into it — never both at once:
+
+| Source | Path to the DIN input | Status |
+|---|---|---|
+| Focusrite Scarlett 16i16 (Ableton clock) | Scarlett MIDI OUT (DIN) → DIN MIDI IN | Validated on the previous board |
+| Pioneer DJM-900NXS2 mixer | Mixer USB MIDI → DORMIDI USB MIDI host box → DIN MIDI IN | Tempo Integrity Guard field-validated vs. DJM; re-validate on new board |
+
+No firmware setting selects the source; the Tempo Integrity Guard (`PARTY_MODE_REQUIREMENTS.md §3.1`) handles the DJM's clock irregularities during breaks.
 
 ### ESP32 MIDI Input (Recommended & Reserved)
 
@@ -364,7 +401,7 @@ Attempts at higher frequency + resolution combinations (e.g., 25 kHz @ 12-bit) w
 
 Firmware patterns must respect a global brightness cap to avoid PSU overload.
 
-### 11.4 Audio Noise Root Cause & Mitigation (Baseline)
+### 11.4 Audio Noise Root Cause & Mitigation (Baseline) [Variant G]
 
 - Background audio noise during LED activity was traced to **conducted supply/ground noise** caused by high LED current switching.
 - The issue is **not** caused by PWM frequency, software timing, or DFPlayer logic.
@@ -409,13 +446,13 @@ This constraint applies to all baseline-compatible firmware.
 - ESP32 expansion / carrier board
 - 4-channel IRF540N MOSFET switch module
 
-### Audio Output
+### Audio Output [Variant G]
 
 - DFPlayer Mini MP3 module
 - Lepy LP-2020A amplifier
 - Pyle PDWR30B speakers
 
-### Audio Analysis
+### Audio Analysis [Variant P]
 
 - SPDIF → I2S Converter
 - MIDI DIN Input port
@@ -426,7 +463,7 @@ This constraint applies to all baseline-compatible firmware.
 
 - 12 V / 100 W LED PSU
 - 12 V → 5 V buck converter (5 A)
-- Separate 12 V / 5 A PSU for amplifier
+- Separate 12 V / 5 A PSU for amplifier *(Variant G)*
 
 ### Lighting & Inputs
 
@@ -459,6 +496,7 @@ All of the above will be introduced after this baseline.
 ✅ Hardware wiring validated
 ✅ Button noise eliminated
 ✅ LED PWM switching stable and silent
-✅ DFPlayer audio stable under PWM load
+✅ DFPlayer audio stable under PWM load (Variant G)
+⏳ Variant P board: SPDIF→I2S and DIN MIDI path to be re-validated at bring-up (`PARTY_ONLY_REQUIREMENTS.md` on `party-only`)
 
 **This document represents the authoritative ground truth for the Shimon installation prior to audio‑sync expansion.**

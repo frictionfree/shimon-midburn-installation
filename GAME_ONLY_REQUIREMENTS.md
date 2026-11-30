@@ -1,6 +1,7 @@
 # Shimon – Game-Only Build Requirements
 
-**Branch:** `event/midburn-oct-2026`
+**Branch:** `game-only` (renamed from `event/midburn-oct-2026`, Dec 2026)
+**Sibling build:** `party-only` (Variant P board) — shares the hardware layer, see `SYSTEM_REQUIREMENTS.md §14`
 **Status:** In progress
 **Scope:** Game-only build for live event deployment. Party mode removed. Diagnostic and stress test simplified for field use.
 
@@ -416,6 +417,18 @@ Firmware and audio must be deployed together (SD card must carry the new `0013`/
 - `main.cpp` — `STATS_MODE`, Green in the mode menu, dispatch.
 - Firmware size: flash 24% → 62% (Wi-Fi stack), static RAM 7% → 14%. Wi-Fi heap is used only in Stats Mode.
 
+### 6.10 Shared Hardware Layer Refactor (Pending — Dec 2026)
+
+**Goal:** Prepare for the `party-only` sibling build by separating the files both builds share (`SYSTEM_REQUIREMENTS.md §14`). **Pure refactor — no behavior change** on the game board.
+
+**Changes:**
+1. **Split `shimon.h`:** pins, hardware limits, debounce and system-health constants move to a new shared `include/board.h`. `shimon.h` keeps `SHIMON_VERSION` + game tuning and `#include "board.h"`. The "RESERVED — I2S/MIDI" comment becomes real `I2S_PIN_*` / `MIDI_PIN_RX` / `MIDI_BAUD_RATE` / `I2S_SAMPLE_RATE` constants in `board.h` (unused on this build).
+2. **Extract `src/sys.cpp` + `include/sys.h`** from `main.cpp`: uptime string, boot reset-reason handling, Yellow-at-boot, stuck-button check, Mode Selection menu (labels passed in), Passive Mode, Yellow-exit check, uptime log, ghost-storm monitor (§14.3).
+3. **`main.cpp`** keeps: mode list + labels, init/tick/stop dispatch, DFPlayer health checks (`game_dfpOk()`, `game_audioFailCount()`) → `sys_enter_passive()`.
+4. Serial text "restarting to game mode" → "restarting to default mode"; all other log lines unchanged.
+
+**Acceptance:** `pio run -e hardware` builds; on the game board: auto-boot to game, full game round, Yellow 3 s → Mode Selection, each menu mode enters and exits, stuck-button at boot → Passive Mode. Then create `hw/common` and `party-only` from this commit.
+
 ---
 
 ## 7. Configuration Constants
@@ -482,7 +495,7 @@ All constants in `include/shimon.h`.
 
 ### Pending
 
-- None
+- ⏳ Shared hardware layer refactor — `board.h` split + `sys.cpp` extraction, no behavior change (§6.10)
 
 
 ---

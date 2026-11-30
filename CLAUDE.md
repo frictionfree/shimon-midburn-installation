@@ -445,7 +445,7 @@ Service LED:               D2 (heartbeat)
 
 ## Recent Changes & Implementation Notes
 
-### Midburn Event Build (October 2026, Branch: `event/midburn-oct-2026`)
+### Midburn Event Build (October 2026, Branch: `game-only`, formerly `event/midburn-oct-2026`)
 
 Full details in `GAME_ONLY_REQUIREMENTS.md` (authoritative for this branch).
 
@@ -469,8 +469,9 @@ Full details in `GAME_ONLY_REQUIREMENTS.md` (authoritative for this branch).
 - **Red/Green swap**: Red/Intermediate = new sequence each turn, Green/Advanced = audio confuser (`difficultyConfigs[1]`/`[2]`); `0013`/`0014` re-recorded to match. Game-over thresholds/messages unchanged. See `GAME_ONLY_REQUIREMENTS.md §6.6`.
 - **`POST_GAME_COOLDOWN_MS`** (2500 ms) moved from a local in `mode_game.cpp` to `shimon.h`.
 - **Sim build removed**: `[env:sim]`, `wokwi.toml`, `diagram.json` and all `USE_WOKWI` code deleted — hardware envs only.
+- **Branch renamed** `event/midburn-oct-2026` → `game-only` (Dec 2026). Sibling build `party-only` (Variant P board: SPDIF→I2S + DIN MIDI, no DFPlayer) shares the hardware layer via `hw/common` — see `SYSTEM_REQUIREMENTS.md §14` and `hardware-baseline.md §1.1`.
 
-**Pending:** none
+**Pending:** shared hardware layer refactor — `include/board.h` (pins + hw limits + system constants) split out of `shimon.h`, `src/sys.cpp` (boot, mode menu, passive mode, uptime) extracted from `main.cpp`; no behavior change. See `GAME_ONLY_REQUIREMENTS.md §6.10`.
 
 ### Updates (November 2025)
 **Branch**: `feat/logic-change`

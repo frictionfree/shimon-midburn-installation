@@ -7,7 +7,9 @@ This document defines system-level requirements that apply consistently across a
 
 Hardware interfaces and electrical constraints are defined in the frozen `hardware-baseline.md`.
 
-> **Event branch (`event/midburn-oct-2026`) overrides** — this document describes the full build (Game + Party + Diagnostic). On the game-only event build, `GAME_ONLY_REQUIREMENTS.md` takes precedence for:
+> **Single-purpose builds (Dec 2026):** the unified build is split into two branches — `game-only` (Variant G board) and `party-only` (Variant P board) — that share one hardware layer (§14). Each has its own build document that overrides this one: `GAME_ONLY_REQUIREMENTS.md` and `PARTY_ONLY_REQUIREMENTS.md` (on `party-only`).
+>
+> **`game-only` branch overrides** (renamed from `event/midburn-oct-2026`, Dec 2026) — this document describes the full build (Game + Party + Diagnostic). On the game-only build, `GAME_ONLY_REQUIREMENTS.md` takes precedence for:
 > - **§3.1 / §10 Boot & Mode Selection:** Auto-boot to Game Mode; Mode Selection only when Yellow is held at boot. Menu: Blue=Game, Red=Diagnostic, Green=Stats (Wi-Fi stats page), Yellow=Stress Test (no Party Mode).
 > - **§3.2 Universal exit:** Yellow hold is **3 s** (`YELLOW_EXIT_HOLD_MS = 3000`), not 5 s.
 > - **§7 Ghost filter:** Fast mode ghost hold is **20 ms** (`HW_BTN_GHOST_MS_FAST`), not 0 ms; `SEQ_INPUT` release uses `hw_btn_pressed()`.
@@ -561,3 +563,69 @@ After all phases complete and the summary is printed:
 | `PARTY_MODE_REQUIREMENTS.md` | Party Mode specific requirements |
 | `src/mode_diagnostic.cpp` | Diagnostic Mode implementation (5-phase hardware check) |
 | `CLAUDE.md` | Developer guide and implementation notes |
+
+---
+
+## 14. Branch Structure & Shared Hardware Layer
+
+**Status:** Planned (Dec 2026) — documented before implementation. Code refactor tracked in `GAME_ONLY_REQUIREMENTS.md §6.10`.
+
+### 14.1 Branches
+
+| Branch | Firmware | Board | Build document |
+|---|---|---|---|
+| `game-only` | Game, Diagnostic, Stress Test, Stats | Variant G (DFPlayer + TRS) | `GAME_ONLY_REQUIREMENTS.md` |
+| `party-only` | Party, Diagnostic, Stress Test (+ open items) | Variant P (SPDIF→I2S + DIN MIDI) | `PARTY_ONLY_REQUIREMENTS.md` |
+| `hw/common` | Shared hardware layer only | Both | this section + `hardware-baseline.md` |
+
+`main` and `feat/party-mode-poc` remain as history of the unified build. The last commit with the complete unified Party Mode is `3d79383` (the party-only port starts from there, not from `feat/party-mode-poc`, which is 25 commits older).
+
+### 14.2 Shared Files
+
+These files must be **byte-identical** on `game-only` and `party-only`:
+
+| File | Content |
+|---|---|
+| `include/board.h` | All GPIO assignments (LED, buttons, I2S, MIDI, DFPlayer, service LED — every pin, fitted or not); hardware limits (`PWM_MIN_EFFECTIVE_DUTY`, `HW_GLOBAL_DUTY_CAP`); debounce (`HW_BTN_GHOST_MS_*`); system-health constants (`STUCK_BUTTON_MS`, `YELLOW_EXIT_HOLD_MS`, `PASSIVE_*`, `GHOST_STORM_*`) |
+| `include/hw.h` + `src/hw.cpp` | HAL: `Color` enum, LED PWM, global duty cap, button debounce (§7) |
+| `include/sys.h` + `src/sys.cpp` | System services (§14.3) |
+| `hardware-baseline.md` | Hardware truth for both board variants |
+
+Build-specific: `include/shimon.h` (`#include "board.h"` + `SHIMON_VERSION` + that build's tuning), `src/main.cpp` (mode list + dispatch), all `mode_*` files, the build document, `CLAUDE.md`, `platformio.ini`.
+
+**Rules:**
+- A GPIO is never reassigned between variants. Pins for parts not fitted on a board stay defined in `board.h` and are left unused.
+- Shared files contain no mode- or build-specific code (no game/party names, no DFPlayer/I2S calls).
+- Build-specific code must not redefine a shared constant.
+
+### 14.3 System Services (`sys.cpp`)
+
+Moved out of `main.cpp` so both builds get identical boot/health behavior. Build-specific `main.cpp` keeps only the mode list, mode init/tick/stop dispatch and build-specific health checks (e.g. DFPlayer failure on `game-only`).
+
+| Function | Behavior (unchanged from game-only build) |
+|---|---|
+| `sys_uptime_str()` | `"XhYYmZZs"` uptime string |
+| `sys_boot()` | Reset-reason log; clears passive retry counter on cold start / brownout |
+| `sys_boot_yellow_held()` | Yellow held at boot → wait for release → `true` (enter Mode Selection) |
+| `sys_boot_stuck_button()` | Any button held > `STUCK_BUTTON_MS` → Passive Mode |
+| `sys_mode_select(labels[4])` | Mode Selection menu (1 s rotation, confirm animation, Yellow 3 s → restart); labels supplied by the build; returns the pressed `Color` |
+| `sys_enter_passive(reason)` / `sys_is_passive()` / `sys_passive_tick()` | Passive Mode: RED breathing, auto-restart every 5 min (max 3), Yellow 3 s exit |
+| `sys_yellow_exit()` | `true` when Yellow held ≥ `YELLOW_EXIT_HOLD_MS` (caller stops its mode, then `ESP.restart()`) |
+| `sys_uptime_tick(modeName)` | `[SYS] Uptime` log every 5 min |
+| `sys_ghost_monitor_tick()` | Ghost-storm counter; returns `true` on storm (trigger currently disabled by callers) |
+
+Serial log lines stay the same, except that "restarting to game mode" becomes "restarting to default mode".
+
+### 14.4 Sync Workflow
+
+`hw/common` starts at the commit where both product branches share the refactored layout. Shared-file changes are made **only** there and merged into both:
+
+```bash
+git switch hw/common        # edit shared files only → commit
+git switch game-only  && git merge hw/common
+git switch party-only && git merge hw/common
+```
+
+`hw/common` never contains build-specific changes, so these merges stay conflict-free. Fallback (small fixes made on a product branch by mistake): keep the commit limited to shared files and `git cherry-pick` it to `hw/common`, then merge as above.
+
+After every shared-layer merge, each branch must build (`pio run -e hardware`) and be smoke-tested on its board.
