@@ -202,7 +202,7 @@ src/mode_stress.cpp/.h           new (§5)
 
 | Step | Where | Work | Status |
 |------|-------|------|--------|
-| P1 | `game-only` | Shared layer refactor (`GAME_ONLY_REQUIREMENTS.md §6.10`), hardware-tested on the game board; create `hw/common`; merge `game-only` into `party-only` | Pending |
+| P1 | `game-only` | Shared layer refactor (`GAME_ONLY_REQUIREMENTS.md §6.10`), hardware-tested on the game board; create `hw/common`; merge `game-only` into `party-only` | Done (`b2b50b1`, Dec 2026) — game-board hardware test pending |
 | P2 | `party-only` | Remove game code/docs/`mp3/`; port party files from `3d79383` unchanged; `platformio.ini` envs (§6); builds | Pending |
 | P3 | `party-only` | `main.cpp`: auto-boot to Party, mode menu (§2.3), Yellow exit, Passive Mode; waiting-state change (§2.4) | Pending |
 | P4 | `party-only` | Diagnostic (§4) and Stress Test (§5) | Pending |
